@@ -2,121 +2,185 @@
 
 # Antigravity Codex Suite
 
-**Let Gemini (Google Antigravity) orchestrate your local OpenAI Codex CLI — with live incremental progress, diff-grounded human explanations, conversation replay, and a native 3-model quota monitor.**
+### Talk Naturally to Gemini. Delegate Heavy Engineering to Local Codex. Get Diff-Grounded Explanations Back.
 
 [简体中文](./README.md) | **English**
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
-[![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero%20(Stdlib%20Only)-blue.svg)](#architecture)
-[![Antigravity Native](https://img.shields.io/badge/Google%20Antigravity-MCP%20%2B%20Native%20Sidecar-orange.svg)](#components-optional--decoupled)
+[![License: MIT](https://img.shields.io/badge/License-MIT-2ea44f.svg)](./LICENSE)
+[![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero%20%28Stdlib%20Only%29-0969da.svg)](#architecture)
+[![Antigravity](https://img.shields.io/badge/Google%20Antigravity-MCP%20%2B%20Native%20Sidecar-f97316.svg)](#components-optional--decoupled)
+[![Codex CLI](https://img.shields.io/badge/OpenAI%20Codex-0.154%2B%20Verified-10a37f.svg)](#prerequisites)
+[![Tests](https://img.shields.io/badge/Tests-54%20Passing-2ea44f.svg)](#development--tests)
+
+[Why 1+1 > 2](#why-this-suite-11--2-synergy) · [Screenshots](#screenshots) · [Install via Agent](#option-1-let-antigravity-install-it-for-you-recommended) · [CLI Install](#option-2-manual-cli-installation) · [Daily Prompts](#daily-workflow-cheat-sheet) · [FAQ](#faq--troubleshooting)
 
 </div>
 
 ---
 
-## Why This Suite Exists
-
-Working with multiple AI coding agents often means constant context switching:
-
-- **Gemini (Antigravity)** excels at natural communication, large-context exploration, planning, and explaining changes clearly — while **OpenAI Codex (GPT)** excels at rigorous deep coding, refactoring, and multi-step engineering execution, yet tends to communicate tersely.
-- Native `codex mcp-server` was removed in newer Codex CLI releases (`0.154+`), and naive synchronous MCP wrappers hit client timeouts (30–60s) or suffer from Windows PowerShell CP936 garbling and non-TTY stdin hangs.
-- Tracking separate 5-hour and weekly subscription quotas across **Antigravity Gemini**, **Antigravity Claude/GPT**, and **local OpenAI Codex** normally forces you to jump between tools.
-
-**Antigravity Codex Suite** solves all of this with **two completely decoupled, zero-dependency Antigravity plugins** that can be installed **individually** or **all-in-one**.
+> **TL;DR**: A **zero-dependency, zero-credential-snooping** suite of two fully decoupled native plugins for **Google Antigravity**. Pair **Gemini's human-first communication** with **OpenAI Codex's disciplined engineering rigor**, backed by two native Sidecar UIs: a **Codex Conversation Replay** viewer and a **3-Model Side-by-Side Quota Monitor**.
 
 ---
 
-## Components (Optional & Decoupled)
+## Why This Suite? (1+1 > 2 Synergy)
 
-| Plugin | What It Does | Can Install Standalone? |
-| :--- | :--- | :---: |
-| **`codex-orchestrator`** | Async stdio MCP bridge (`codex_start` / `codex_wait` / `codex_resume` / `codex_cancel`) + command-first routing rules + diff-grounded anti-parrot explanation SOP + optional **Codex Conversation Replay** Sidecar UI (`/global` & `/pane`) | Yes |
-| **`tri-quota-monitor`** | Native Antigravity Sidecar UI showing **Gemini**, **Claude & GPT (Antigravity)**, and **Codex / GPT (ChatGPT subscription)** 5-hour & weekly remaining quotas side by side via official `agy usage --json` and `codex app-server` v2 RPC | Yes |
+Using a single coding agent for everything forces uncomfortable trade-offs:
 
-### Highlights
+| Pain Point | Single Agent / Copy-Pasting Between Windows | With Antigravity Codex Suite |
+| :--- | :--- | :--- |
+| **Turning Ideas into Specs** | Dumping vague prompts into Codex causes drift or terse back-and-forth | **Gemini understands humans**: clarifies edge cases and compiles crisp, structured task briefs that set Codex up for success |
+| **Deep Engineering Quality** | Broad generalist models can slip on multi-file refactors or subtle test regressions | **Codex (GPT) brings engineering rigor**: disciplined refactors, deep debugging, and relentless test verification |
+| **Visibility & Explanations** | Scrolling raw terminal logs or reading parroted JSON blurbs | **Signal-only progress + diff-grounded explanations**: quiet while thinking, updates only on real milestones, explains actual `git diff` in plain language |
+| **Quota Balance** | Delegating everything burns Codex limits fast while leaving Gemini idle | **Command-first + proactive `ask_question`**: Gemini handles everyday work by default; say *"hand this to GPT"* to delegate, or let Gemini ask on complex tasks |
+| **Tracking 3 Quota Pools** | Jumping between tools to check Gemini, Claude/GPT, and ChatGPT Codex limits | **Unified 3-model dashboard**: native Sidecar shows weekly & 5-hour remaining percentages and reset countdowns side by side |
 
-- **Best of Both Worlds (1+1 > 2 Synergy)**: Gemini excels at human-first communication — turning rough, ambiguous ideas into clear specifications, well-structured task briefs, and plain-language explanations that set Codex up for success. OpenAI Codex (GPT) brings disciplined, rigorous engineering — handling deep refactors, edge-case debugging, and relentless test verification. Combining **Gemini's communicability** with **GPT's engineering rigor** creates a self-reinforcing workflow: you talk naturally to Gemini and reliably receive high-quality engineering work.
-- **Command-First & Quota-Balanced Routing**: Gemini handles everyday tasks by default. Say *"hand this to GPT/Codex"* to delegate immediately, or let Gemini proactively prompt you with `ask_question` when a task is complex or high-stakes.
-- **Anti-Parrot Human Explanations**: Never copy-pastes raw Codex logs or terse JSON. Gemini inspects the real `git_diff_stat`, `git_diff_excerpt`, and `untracked_files`, verifies tests (L1/L2 anti-cheating checks), and explains *what changed, why it works, what was tested, and what to decide next* in plain language.
-- **Live Incremental Progress Without Spam**: Polls `codex exec --json` incrementally in short windows (dramatically reducing MCP timeout risk on long jobs), reports concise updates only when substantive new progress arrives, stays silent during deep thinking, and warns after 90s of silence.
-- **Zero Third-Party Dependencies & Zero Credential Snooping**: Pure Python 3 standard library + pure Node.js standard library. Never reads `~/.codex/auth.json` and never uses unofficial reverse proxies.
+> [!TIP]
+> **Best of Both Worlds**: Gemini turns rough natural language into high-precision engineering briefs, Codex executes with strict engineering discipline until tests truly pass, and Gemini verifies the real diff and explains every change back to you clearly — combining **Gemini's communicability** with **GPT's rigor**.
 
 ---
 
 ## Screenshots
 
-### 1. Live Incremental Progress in Antigravity Chat
-![Live Progress](./docs/images/live-progress.png)
-
-### 2. Structured Task Brief Compiled by Gemini
-![Gemini Structured Task Brief](./docs/images/task-brief.jpg)
-
-### 3. Native `Codex 对话` Conversation Replay Sidecar
-![Codex Conversation Replay](./docs/images/codex-history.jpg)
-
-### 4. Native `三模型额度` 3-Model Side-by-Side Quota Monitor
-![Tri-Model Quota Monitor](./docs/images/tri-quota-monitor.jpg)
+<table>
+  <tr>
+    <td width="50%">
+      <strong>1. Signal-Only Live Incremental Progress in Chat</strong><br/>
+      <img src="./docs/images/live-progress.png" alt="Live Incremental Progress" />
+    </td>
+    <td width="50%">
+      <strong>2. Structured Task Brief Compiled by Gemini</strong><br/>
+      <img src="./docs/images/task-brief.jpg" alt="Gemini Structured Task Brief" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <strong>3. Native Codex Conversation Replay Sidecar</strong><br/>
+      <img src="./docs/images/codex-history.jpg" alt="Codex Conversation Replay" />
+    </td>
+    <td width="50%">
+      <strong>4. Native 3-Model Side-by-Side Quota Monitor</strong><br/>
+      <img src="./docs/images/tri-quota-monitor.jpg" alt="Tri-Model Quota Monitor" />
+    </td>
+  </tr>
+</table>
 
 ---
 
-## Prerequisites
+## Components (Optional & Decoupled)
 
-- **Google Antigravity** (with `agy` CLI in `PATH` for `tri-quota-monitor`)
-- **Python 3.10+** (tested on Python 3.12)
+Both plugins are **100% independent** — install everything with one command, or pick only what you need:
+
+| Plugin | What It Provides | Mount Points | External Deps |
+| :--- | :--- | :--- | :---: |
+| **`codex-orchestrator`** | Async stdio MCP bridge (`codex_start` / `codex_wait` / `codex_resume` / `codex_cancel`) + command-first routing & anti-parrot SOP + optional **Codex Conversation Replay** Sidecar | Global MCP + Global Rules + Sidebar & Aux Pane Sidecar | 0 (Pure Python & Node stdlib) |
+| **`tri-quota-monitor`** | Side-by-side weekly & 5-hour quota cards for **Gemini**, **Claude & GPT (Antigravity)**, and **Codex / GPT (ChatGPT subscription)** | Sidebar & Aux Pane Native Sidecar (**0 MCP tool bloat**) | 0 (Pure Node stdlib) |
+
+---
+
+## Quick Start
+
+### Prerequisites
+
+- **Google Antigravity** (with `agy` CLI available for `tri-quota-monitor`)
+- **Python 3.10+** (verified on Python 3.12)
 - **Node.js 18+** (for the native Sidecar UIs)
-- **OpenAI Codex CLI** (`@openai/codex` `0.154+`, tested on `0.174.0`, already signed in via `codex login`)
+- **OpenAI Codex CLI** (`@openai/codex` `0.154+`, verified on `0.174.0`, already signed in via `codex login`)
 
 ---
 
-## Installation
+### Option 1: Let Antigravity Install It for You (Recommended)
 
-Clone the repository first:
+Skip manual setup — **paste one of the prompts below directly into Antigravity** and let the agent check your environment, clone the repo, run the cross-platform installer, and verify everything cleanly:
+
+#### A. Install Everything (Orchestrator + Conversation Replay + 3-Model Quota Monitor)
+
+```text
+Please install all plugins from https://github.com/linyubo0614/antigravity-codex-suite (codex-orchestrator + tri-quota-monitor):
+1. Check that python, node, git, codex, and agy are available on this machine (do not read or print ~/.codex/auth.json or any credentials).
+2. Clone the repository to a clean local folder (or git pull if already cloned).
+3. Run `python scripts/install.py --all --dry-run` first to preview changes, then run `python scripts/install.py --all` to install globally into ~/.gemini/config/plugins/.
+4. Verify there are no duplicate backup folders under ~/.gemini/config/plugins/ claiming the same plugin name, and summarize the installed paths and restart instructions.
+```
+
+#### B. Install Only One Plugin (Optional)
+
+<details>
+<summary><strong>Install ONLY <code>codex-orchestrator</code> (Async MCP Bridge + Conversation Replay)</strong></summary>
+
+```text
+Please install only the codex-orchestrator plugin from https://github.com/linyubo0614/antigravity-codex-suite (do not install tri-quota-monitor):
+1. Verify python, node, git, and codex are available (never read any credentials).
+2. Clone the repo and run `python scripts/install.py --only codex-orchestrator` (add `--without-history-ui` if I don't want the Conversation Replay Sidecar).
+3. Report the detected python/codex paths and tell me how to restart and enable it in Antigravity.
+```
+
+</details>
+
+<details>
+<summary><strong>Install ONLY <code>tri-quota-monitor</code> (3-Model Quota Monitor Sidecar)</strong></summary>
+
+```text
+Please install only the tri-quota-monitor Sidecar plugin from https://github.com/linyubo0614/antigravity-codex-suite (do not install codex-orchestrator):
+1. Verify python, node, git, agy, and codex are available (never read any credentials).
+2. Clone the repo and run `python scripts/install.py --only tri-quota-monitor`.
+3. Report the installation result and remind me to restart Antigravity to view it in the sidebar or right Aux Pane.
+```
+
+</details>
+
+---
+
+### Option 2: Manual CLI Installation
 
 ```bash
 git clone https://github.com/linyubo0614/antigravity-codex-suite.git
 cd antigravity-codex-suite
 ```
 
-### Option 1: One-Click Install Everything (Recommended)
-
-Installs **both** global plugins (`codex-orchestrator` with Conversation Replay UI + `tri-quota-monitor`) into `~/.gemini/config/plugins/`, automatically detecting your local `python` and `codex` paths with zero manual editing:
-
 ```bash
+# Install everything (auto-detects local python & codex, adapts node.exe on Windows / node on macOS & Linux)
 python scripts/install.py --all
+
+# Or install selectively:
+python scripts/install.py --only codex-orchestrator                       # Orchestrator + Conversation Replay UI
+python scripts/install.py --only codex-orchestrator --without-history-ui  # Orchestrator MCP only (no Sidecar UI)
+python scripts/install.py --only tri-quota-monitor                        # 3-Model Quota Monitor Sidecar only
 ```
 
-### Option 2: Install Plugins Individually (Optional Selection)
+<details>
+<summary><strong>More Options: Dry-Run / Custom Executables / Safe Uninstall</strong></summary>
 
 ```bash
-# Install ONLY the Codex Orchestrator + Conversation Replay Sidecar
-python scripts/install.py --only codex-orchestrator
-
-# Install ONLY the Codex Orchestrator MCP bridge (without the Conversation Replay Sidecar UI)
-python scripts/install.py --only codex-orchestrator --without-history-ui
-
-# Install ONLY the 3-Model Quota Monitor Sidecar
-python scripts/install.py --only tri-quota-monitor
-```
-
-### Dry-Run, Custom Paths, & Uninstall
-
-```bash
-# Preview changes without modifying any files
+# Preview planned changes without touching disk
 python scripts/install.py --all --dry-run
 
-# Manually specify python or codex executables if not on PATH
+# Manually override python or codex paths if not on PATH
 python scripts/install.py --all --python-exe "/path/to/python" --codex-exe "/path/to/codex"
 
-# Uninstall one or both plugins cleanly
+# Safe manifest-scoped uninstall (only deletes files created by this installer; preserves user files)
 python scripts/install.py --uninstall tri-quota-monitor
 python scripts/install.py --uninstall all
 ```
 
-### Enable in Antigravity
+</details>
 
-1. Restart or reload **Google Antigravity** so newly installed global Sidecars and MCP servers are picked up.
-2. Open **Extensions / Plugins** and confirm **`codex-orchestrator`** and/or **`tri-quota-monitor`** are enabled. If a Sidecar entry does not appear right away, verify there are no duplicate backup directories claiming the same plugin `name` under `~/.gemini/config/plugins/` and confirm the plugin is not disabled in `~/.gemini/config/config.json`.
-3. For seamless zero-prompt delegation in new chats, set the composer approval mode to **Auto** and choose **"Yes, and always allow"** the first time `codex_start` / `codex_wait` runs.
+### Enable & Zero-Prompt Setup in Antigravity
+
+1. **Restart Antigravity** after installation so newly installed global Sidecars and MCP servers load.
+2. Open **Extensions / Plugins** and confirm **`codex-orchestrator`** and/or **`tri-quota-monitor`** are enabled.
+3. Set the composer approval mode to **Auto**, and click **"Yes, and always allow"** once on the first `codex_start` / `codex_wait` call for seamless delegation across any workspace or blank chat.
+
+---
+
+## Daily Workflow Cheat Sheet
+
+| What You Say | What Happens |
+| :--- | :--- |
+| Normal coding, quick fixes, Q&A | **Gemini handles it directly** — fast response, keeps your Gemini quota productive |
+| *"Hand this refactor to **GPT / Codex** and make sure tests pass"* | Gemini clarifies edge cases → compiles a structured brief → dispatches via `codex_start` → streams signal-only progress → inspects real `git diff` → explains in plain language |
+| *"This core module is **complex and critical**, help me redesign it"* | Gemini detects high complexity and **proactively calls `ask_question`** so you choose Codex vs. Gemini with one click |
+| *"Ask **GPT** to audit this repo for bugs"* | Automatically dispatches with `sandbox="read-only"` (works even in blank / non-Git chats) |
+| Need a temporary hard lock preventing Gemini from editing business code | Set `ENFORCE_ORCHESTRATOR_STRICT=1` or create `.codex/strict_mode.lock` in the repo root |
 
 ---
 
@@ -126,7 +190,7 @@ python scripts/install.py --uninstall all
 flowchart LR
     U[User] <--> G["Gemini (Antigravity)<br/>Command-First Orchestrator & Translator"]
     G <-->|Async Stdio MCP<br/>codex_start / codex_wait / codex_resume| B["codex_async_mcp.py<br/>(Pure Python Stdlib)"]
-    B -->|UTF-8 stdin + JSONL stream<br/>--output-schema| C["codex.exe exec / resume<br/>(OpenAI Codex CLI)"]
+    B -->|UTF-8 stdin + JSONL stream<br/>--output-schema| C["codex exec / resume<br/>(Local OpenAI Codex CLI)"]
     C <--> R[Git Workspace]
     B -->|events.jsonl / report.json| J["~/.codex/orchestrator_jobs/"]
     J -.->|Read-only| H["Sidecar: Codex Conversation Replay"]
@@ -134,52 +198,69 @@ flowchart LR
     Q -.->|codex app-server v2 RPC<br/>account/rateLimits/read| C2["Local Codex App Server"]
 ```
 
----
+### Privacy & Engineering Guarantees
 
-## Repository Structure
-
-```text
-.
-├── README.md                                 # Simplified Chinese documentation (default)
-├── README.en.md                              # English documentation
-├── LICENSE                                   # MIT License
-├── GEMINI.md                                 # Workspace Gemini orchestrator rules template
-├── AGENTS.md                                 # Codex execution & anti-cheating rules template
-├── docs/images/                              # Showcase screenshots
-├── codex-history-ui/                         # Source for the Codex Conversation Replay Sidecar
-├── plugins/
-│   └── tri-quota-monitor/                    # Standalone 3-Model Quota Monitor Sidecar plugin
-├── .agents/
-│   ├── hooks.json                            # Opt-in strict write guard hook (default allow)
-│   ├── scripts/guard_orchestrator_writes.py  # Strict mode guard (ENFORCE_ORCHESTRATOR_STRICT=1)
-│   └── plugins/codex-orchestrator/           # Workspace Codex Orchestrator plugin & MCP server
-└── scripts/
-    ├── install.py                            # Unified modular & all-in-one installer
-    ├── install_codex_orchestrator.py         # Orchestrator-focused sync/install helper
-    └── tests/                                # Installer unit tests
-```
+- **Zero Credential Snooping**: Neither plugin nor the installer ever reads `~/.codex/auth.json` or any local secret. Quotas come exclusively from official interfaces (`agy usage --json` and `codex app-server` v2 `account/rateLimits/read`).
+- **Anti-Cheating L1/L2 Verification**: Codex returns a strict `report_schema.json` listing commands actually executed, while the bridge captures real `git diff` (covering unstaged, staged, and committed changes against the job's starting `HEAD`) so Gemini verifies the work independently.
+- **Cross-Platform & Windows-Hardened**: Sends UTF-8 prompts over `stdin` directly to `codex` (preventing Windows CP936 garbling and non-TTY stdin hangs), cleans up full process trees on Windows (`taskkill /T /F` + Win32 fallback) and POSIX (`os.killpg`), and adapts `sidecar.json` commands (`node.exe` vs `node`) automatically.
 
 ---
 
-## Running Tests
+## FAQ & Troubleshooting
+
+<details>
+<summary><strong>1. The Sidecar panel doesn't appear in the sidebar after restarting Antigravity?</strong></summary>
+
+1. Make sure you installed **globally** into `~/.gemini/config/plugins/` (Antigravity only loads Sidecar UIs from global plugins, not workspace `.agents/plugins/`).
+2. Ensure no duplicate backup folders (e.g. `codex-orchestrator.bak`) remain inside `~/.gemini/config/plugins/` — two folders declaring the same plugin `name` collide and one is dropped silently.
+3. Confirm the plugin is not marked `"enabled": false` in `~/.gemini/config/config.json`.
+
+</details>
+
+<details>
+<summary><strong>2. Why don't local Codex tasks appear in the ChatGPT web UI?</strong></summary>
+
+Local `codex` CLI sessions stay on your machine and are not synced to `chatgpt.com` chat history. That is exactly why this suite includes the native **Codex Conversation Replay** Sidecar right inside Antigravity.
+
+</details>
+
+<details>
+<summary><strong>3. Why am I prompted for approval every time Codex runs?</strong></summary>
+
+Switch the Antigravity composer mode from *Ask* to **Auto**, and choose **"Yes, and always allow"** the first time `codex_start` and `codex_wait` run.
+
+</details>
+
+<details>
+<summary><strong>4. Why doesn't this use <code>codex mcp-server</code> or <code>--full-auto</code>?</strong></summary>
+
+OpenAI removed `codex mcp-server` and `--full-auto` starting in Codex CLI `0.154.0`. This suite natively targets `0.154+` (tested on `0.174.0`) using `codex exec` with `-s workspace-write` and `-c approval_policy="never"`.
+
+</details>
+
+---
+
+## Development & Tests
 
 ```bash
-# Unified & orchestrator installer tests
+# 1. Unified & orchestrator installer tests (11 tests)
 python -m unittest discover -s scripts/tests -v
 
-# Async MCP bridge tests
+# 2. Async MCP bridge tests (12 tests)
 python -m unittest discover -s .agents/plugins/codex-orchestrator/tests -v
 
-# Write-guard hook tests
+# 3. Optional write-guard hook tests (13 tests)
 python -m unittest discover -s .agents/tests -v
 
-# Sidecar UI unit tests (Node.js)
+# 4. Codex Conversation Replay Sidecar tests (8 tests)
 node codex-history-ui/sidecars/codex_history/tests/test_codex_history.mjs
+
+# 5. Tri-Model Quota Monitor Sidecar tests (10 tests)
 node plugins/tri-quota-monitor/sidecars/tri_quota/tests/test_tri_quota.mjs
 ```
 
 ---
 
-## License
+## License & Support
 
-[MIT](./LICENSE)
+Released under the [MIT License](./LICENSE). If this dual-AI workflow saves you context-switching and makes Codex a joy to work with, consider dropping a **Star ⭐** or opening an Issue / PR!

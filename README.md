@@ -2,121 +2,185 @@
 
 # Antigravity Codex Suite
 
-**让 Google Antigravity（Gemini）成为你的本地 OpenAI Codex 总控与人话翻译官：口令优先调度、增量进度播报、读懂真实 Diff 讲解原理，附带双 AI 对话回放与三模型并列额度监控原生插件。**
+### 只和 Gemini 聊天，让本地 Codex 啃硬骨头，再由 Gemini 读懂 Diff 讲给你听
 
 **简体中文** | [English](./README.en.md)
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
-[![零第三方依赖](https://img.shields.io/badge/依赖-零第三方依赖（纯标准库）-blue.svg)](#系统架构)
-[![Antigravity 原生插件](https://img.shields.io/badge/Google%20Antigravity-MCP%20%2B%20原生%20Sidecar-orange.svg)](#包含组件两插件充分解耦按需可选)
+[![License: MIT](https://img.shields.io/badge/License-MIT-2ea44f.svg)](./LICENSE)
+[![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero%20%28Stdlib%20Only%29-0969da.svg)](#系统架构)
+[![Antigravity](https://img.shields.io/badge/Google%20Antigravity-MCP%20%2B%20Native%20Sidecar-f97316.svg)](#组件一览两个插件充分解耦按需可选)
+[![Codex CLI](https://img.shields.io/badge/OpenAI%20Codex-0.154%2B%20Verified-10a37f.svg)](#前置要求)
+[![Tests](https://img.shields.io/badge/Tests-54%20Passing-2ea44f.svg)](#本地开发与测试)
+
+[核心理念](#为什么需要这套组合11--2-的双模型互补) · [实机效果](#实机效果预览) · [Agent 一键安装](#方式一让-antigravity-agent-帮你一键安装推荐) · [命令行安装](#方式二手动命令行安装) · [日常口令](#日常使用口令速查) · [常见问题](#常见问题与排错)
 
 </div>
 
 ---
 
-## 为什么做这套项目？
-
-同时使用多个 AI 编程工具时，常见的几个痛点：
-
-- **分工与沟通割裂**：**Gemini（Antigravity）** 沟通自然、大上下文调研与规划舒服；**OpenAI Codex（GPT）** 工程严谨、重度编码与排错极强，但输出生硬难读。与其自己切窗口复制粘贴，不如只跟 Gemini 聊，让 Gemini 派活给本地 Codex、看完真实 `git diff` 验收后再用人话讲给你听。
-- **旧教程已失效且 Windows 坑多**：新版 Codex CLI（`0.154+`）已移除 `codex mcp-server` 和 `--full-auto`；同步 MCP 调用长任务极易撞 30–60 秒超时墙；Windows PowerShell 5.1 的 CP936 代码页还会把中文 Prompt 吃成 `???`，非 TTY 管道则容易假死挂起。
-- **多模型额度分散难看**：Antigravity 的 **Gemini**、**Claude & GPT** 与本机 **OpenAI Codex（ChatGPT 订阅）** 各自维护 5 小时与每周限额，来回切换查看很不方便。
-
-**Antigravity Codex Suite** 用**两套 100% 解耦、零外部依赖的 Antigravity 原生插件**一次性解决上述问题——既可以**按需单独安装**，也支持**一键全部安装**。
+> **一句话定位**：一套**零第三方依赖、零凭证读取**的 Google Antigravity 原生插件套件。把 **Gemini 的高可沟通性** 和 **OpenAI Codex（GPT）的严谨工程能力** 接成一条丝滑流水线，外加两块开箱即用的原生图形面板（**双 AI 对话回放** + **三模型并列额度监控**）。
 
 ---
 
-## 包含组件（两插件充分解耦，按需可选）
+## 为什么需要这套组合？（1+1 > 2 的双模型互补）
 
-| 插件名称 | 核心功能 | 支持单独安装？ |
-| :--- | :--- | :---: |
-| **`codex-orchestrator`** | 零依赖异步 Stdio MCP 桥接（`codex_start` / `codex_wait` / `codex_resume` / `codex_cancel`）+ 口令优先路由规则 + 禁止“GPT 复读机”四段式人话讲解 + 可选原生 **「Codex 对话」回放 Sidecar 面板**（左侧整页 `/global` 与右侧辅助栏 `/pane`） | 支持 |
-| **`tri-quota-monitor`** | 原生 **「三模型额度」并列监控 Sidecar 面板**：通过官方 `agy usage --json` 与 `codex app-server` v2 稳定接口，同屏展示 **Gemini**、**Claude 与 GPT（Antigravity）**、**Codex / GPT（ChatGPT 订阅）** 的每周与 5 小时剩余额度及重置倒计时 | 支持 |
+单独用一个模型写大项目，往往会遇到两种极端体验：
 
-### 核心特性
+| 痛点场景 | 传统单模型 / 多窗口手搓 | 使用 Antigravity Codex Suite |
+| :--- | :--- | :--- |
+| **需求沟通与拆解** | 直接把模糊想法甩给 Codex，容易理解跑偏或沟通生硬 | **Gemini 听得懂人话**：陪你把想法聊透、澄清边界，编译成高密度结构化任务书再派单 |
+| **重度编码与质量** | 单靠发散型模型改多文件核心代码，偶尔漏边界、改崩单测 | **Codex（GPT）工程极度严谨**：按任务书深度施工、死磕测试闭环、严禁删改测试作弊 |
+| **过程黑盒与看懂改动** | 切窗口看满屏英文日志，或 AI 原样复读干瘪 JSON 总结 | **增量人话播报 + 读懂 Diff 讲解**：只在有新进展时播报 1–2 句，完工后读真实 `git diff` 用人话讲清原理与风险 |
+| **额度均衡利用** | 全部交给 GPT 很快撞冷却；全部交给 Gemini 复杂活不放心 | **口令优先 + 复杂任务主动问询**：常规活 Gemini 直接干，喊一声“交给 GPT”秒派单，复杂/关键活自动弹窗问你拍板 |
+| **多模型额度监控** | Gemini、Claude/GPT、Codex 额度散落各处，切来切去 | **三模型同屏并列**：原生 Sidecar 实时展示三组模型的每周与 5 小时剩余额度及重置倒计时 |
 
-- **1+1 > 2 的双模型互补**：Gemini 真正“听得懂人话”——擅长陪你把模糊想法聊透、拆清需求边界，并编译成结构清晰的高质量任务书，让 GPT 一上手就能精准发力；Codex（GPT）则以严谨的工程态度见长——擅长长程编码、深度排错并死磕测试闭环，最大限度守住代码质量。把 **Gemini 的高可沟通性** 与 **GPT 的高工程严谨性** 串联起来，两者相辅相成，你只需要用自然语言和 Gemini 沟通，就能稳定拿到高质量的工程交付。
-- **口令优先 + 复杂任务主动问询**：常规任务默认由 Gemini 直接完成（不浪费 Gemini 额度）；当你明确说出“交给 GPT / 让 Codex 写”时立刻异步派单；遇到复杂或高重要性任务时，Gemini 主动通过 `ask_question` 询问由谁执行。
-- **彻底根治“GPT 复读机”**：完工后 MCP 桥自动带回真实 `git_diff_stat`、`git_diff_excerpt` 与 `untracked_files`，Gemini 先亲自读懂代码改动并完成 L1/L2 防作弊验收，再用通俗中文讲清 **一句话结论 / 改动原理解读 / 实测与风险边界 / 下一步建议**。
-- **仅新进展播报，绝不刷屏**：短窗口异步轮询 `codex exec --json` 事件流（大幅降低长任务撞 MCP 超时墙的风险），有实质进展才发 1–2 句自然中文进度，深度思考时保持静默，超过 90 秒无事件自动发防假死提醒。
-- **零第三方依赖 & 零凭证读取**：纯 Python 3 标准库 + 纯 Node.js 标准库实现；**绝不读取 `~/.codex/auth.json`**，不使用任何非官方反代接口。
-
----
-
-## 效果预览
-
-### 1. 对话框内实时增量进度播报
-![实时增量进度](./docs/images/live-progress.png)
-
-### 2. Gemini 细化编译的高质量任务书实例
-![Gemini 结构化任务书实例](./docs/images/task-brief.jpg)
-
-### 3. 原生「Codex 对话」双 AI 对话回放面板
-![Codex 对话回放面板](./docs/images/codex-history.jpg)
-
-### 4. 原生「三模型额度」并列额度监控面板
-![三模型并列额度监控](./docs/images/tri-quota-monitor.jpg)
+> [!TIP]
+> **相辅相成的闭环**：Gemini 负责把你的自然语言翻译成“GPT 最爱吃的高质量工程任务书”，Codex 负责以严谨的工程态度把代码与测试做到位，最后再由 Gemini 验收真实改动并用自然中文讲给你听——**兼具 Gemini 的可沟通性与 GPT 的严谨性**。
 
 ---
 
-## 前置条件
+## 实机效果预览
+
+<table>
+  <tr>
+    <td width="50%">
+      <strong>1. 聊着天看进度：仅新进展增量播报，绝不刷屏</strong><br/>
+      <img src="./docs/images/live-progress.png" alt="实时增量进度播报" />
+    </td>
+    <td width="50%">
+      <strong>2. Gemini 细化编译的高质量任务书实例</strong><br/>
+      <img src="./docs/images/task-brief.jpg" alt="Gemini 结构化任务书实例" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <strong>3. 原生「Codex 对话」面板：完整回放双 AI 协作流</strong><br/>
+      <img src="./docs/images/codex-history.jpg" alt="Codex 对话回放面板" />
+    </td>
+    <td width="50%">
+      <strong>4. 原生「三模型额度」面板：5 小时 & 每周余量同屏看</strong><br/>
+      <img src="./docs/images/tri-quota-monitor.jpg" alt="三模型并列额度监控面板" />
+    </td>
+  </tr>
+</table>
+
+---
+
+## 组件一览（两个插件充分解耦，按需可选）
+
+两套插件**完全独立、互不依赖**，你可以全装，也可以只装其中任意一个：
+
+| 可选插件 | 能力说明 | 挂载形态 | 依赖外部包 |
+| :--- | :--- | :--- | :---: |
+| **`codex-orchestrator`** | 异步 Stdio MCP 桥接（`codex_start` / `codex_wait` / `codex_resume` / `codex_cancel`）+ 口令路由与“反复读机”讲解规则 + 可选 **「Codex 对话」回放面板** | 全局 MCP + 全局规则 + 左侧栏/右侧辅助栏 Sidecar | 0（纯 Python / Node 标准库） |
+| **`tri-quota-monitor`** | 同屏并列展示 **Gemini**、**Claude & GPT（Antigravity 内置）**、**Codex / GPT（本机 ChatGPT 订阅）** 三组每周与 5 小时额度 | 左侧栏/右侧辅助栏原生 Sidecar（**0 MCP 工具污染**） | 0（纯 Node 标准库） |
+
+---
+
+## 快速安装
+
+### 前置要求
 
 - **Google Antigravity**（使用「三模型额度」需本机 `agy` CLI 可用）
-- **Python 3.10+**（已在 Python 3.12 验证）
-- **Node.js 18+**（用于运行原生 Sidecar UI）
-- **OpenAI Codex CLI**（`@openai/codex` `0.154+`，已在 `0.174.0` 验证，并已完成 `codex login` 登录）
+- **Python 3.10+**（已在 Python 3.12 实测）
+- **Node.js 18+**（运行原生 Sidecar UI 所需）
+- **OpenAI Codex CLI**（`@openai/codex` `0.154+`，已在 `0.174.0` 实测，且已执行 `codex login` 登录）
 
 ---
 
-## 安装方式
+### 方式一：让 Antigravity Agent 帮你一键安装（推荐）
 
-先克隆本仓库：
+不需要自己记命令，**直接复制下面任意一段提示词发给 Antigravity**，Agent 会自动完成环境体检、克隆仓库、跨平台安装并验证结果：
+
+#### A. 一键全部安装（编排插件 + 对话回放 + 三模型额度）
+
+```text
+请帮我安装开源项目 https://github.com/linyubo0614/antigravity-codex-suite 的全部插件（codex-orchestrator + tri-quota-monitor）：
+1. 先只读检查本机 python、node、git、codex 和 agy 是否可用（不要读取或打印任何 ~/.codex/auth.json 或密钥内容）；
+2. 将仓库克隆到本地合适目录（若已存在则 git pull 更新）；
+3. 先执行 `python scripts/install.py --all --dry-run` 预览安装计划，确认无误后执行 `python scripts/install.py --all` 安装到 Antigravity 全局插件目录；
+4. 检查 ~/.gemini/config/plugins/ 下是否不存在同名的旧备份目录冲突，然后用简洁中文告诉我安装结果及下一步如何重启启用。
+```
+
+#### B. 按需只装其中一个插件（复制对应那段即可）
+
+<details>
+<summary><strong>仅安装「Codex 编排 + 对话回放面板」（codex-orchestrator）</strong></summary>
+
+```text
+请帮我从 https://github.com/linyubo0614/antigravity-codex-suite 仅安装 codex-orchestrator 插件（包含异步 MCP 桥接与「Codex 对话」回放面板，不安装额度监控插件）：
+1. 检查本机 python、node、git、codex 是否可用（不要读取任何凭证文件）；
+2. 克隆仓库并执行 `python scripts/install.py --only codex-orchestrator`（如果我不需要对话回放界面，可追加 `--without-history-ui`）；
+3. 汇报安装路径、探测到的 python/codex 路径及重启启用步骤。
+```
+
+</details>
+
+<details>
+<summary><strong>仅安装「三模型并列额度监控」（tri-quota-monitor）</strong></summary>
+
+```text
+请帮我从 https://github.com/linyubo0614/antigravity-codex-suite 仅安装 tri-quota-monitor 插件（三模型并列额度监控原生 Sidecar，不安装编排器 MCP）：
+1. 检查本机 python、node、git、agy、codex 是否可用（不要读取任何凭证文件）；
+2. 克隆仓库并执行 `python scripts/install.py --only tri-quota-monitor`；
+3. 汇报安装结果，并提醒我重启 Antigravity 后在左侧「扩展插件」或右侧辅助栏打开「三模型额度」。
+```
+
+</details>
+
+---
+
+### 方式二：手动命令行安装
 
 ```bash
 git clone https://github.com/linyubo0614/antigravity-codex-suite.git
 cd antigravity-codex-suite
 ```
 
-### 方式一：一键全部安装（推荐）
-
-自动探测你当前电脑的 `python` 和 `codex` 路径，将两个插件完整、自包含地安装到全局 `~/.gemini/config/plugins/`（**零路径硬编码，跨设备即装即用**）：
-
 ```bash
+# 一键全部安装（自动探测本机 python / codex，并按系统自动适配 Windows node.exe 与 macOS/Linux node）
 python scripts/install.py --all
+
+# 或按需分别安装：
+python scripts/install.py --only codex-orchestrator                       # 仅装编排器 + 对话回放面板
+python scripts/install.py --only codex-orchestrator --without-history-ui  # 仅装编排器 MCP（不含回放面板）
+python scripts/install.py --only tri-quota-monitor                        # 仅装三模型并列额度面板
 ```
 
-### 方式二：按需分别安装（两个插件完全独立可选）
+<details>
+<summary><strong>更多参数：预览变更 / 自定义路径 / 安全卸载</strong></summary>
 
 ```bash
-# 仅安装「Codex 编排 + 对话回放面板」插件
-python scripts/install.py --only codex-orchestrator
-
-# 仅安装「Codex 编排 MCP 桥接」（不装对话回放 UI 面板）
-python scripts/install.py --only codex-orchestrator --without-history-ui
-
-# 仅安装「三模型并列额度监控」面板插件
-python scripts/install.py --only tri-quota-monitor
-```
-
-### 预览变更、指定路径与一键卸载
-
-```bash
-# 仅预览将创建/更新的文件，不实际写盘
+# 仅预览将创建或更新的文件，不写盘
 python scripts/install.py --all --dry-run
 
-# 若 python 或 codex 不在 PATH 中，可手动指定路径
-python scripts/install.py --all --python-exe "C:\Path\To\python.exe" --codex-exe "C:\Path\To\codex.exe"
+# 若 python 或 codex 不在 PATH 中，可手动指定
+python scripts/install.py --all --python-exe "/path/to/python" --codex-exe "/path/to/codex"
 
-# 单独卸载某个插件或全部卸载
+# 安全卸载（基于 .install-manifest.json，只删本安装器写入的文件，不误删你自定义的文件）
 python scripts/install.py --uninstall tri-quota-monitor
 python scripts/install.py --uninstall all
 ```
 
-### 在 Antigravity 中启用
+</details>
 
-1. 安装完成后，**重启一次 Antigravity** 以加载新安装的全局 Sidecar 与 MCP 服务。
-2. 打开 **扩展插件（Plugins）** 确认 `codex-orchestrator` 和/或 `tri-quota-monitor` 已开启；若左侧栏未立即出现 Sidecar 入口，确认没有同名旧备份目录留在 `~/.gemini/config/plugins/` 中，并检查 `~/.gemini/config/config.json` 中对应插件未被禁用。
-3. 建议在对话底栏使用 **自动判断** 模式；首次调用 `codex_start` / `codex_wait` 时选择 **`Yes, and always allow`**，之后在任意工作区或空白对话里喊“交给 GPT”即可全程静默丝滑执行。
+### 启用与免弹窗配置
+
+1. 安装完成后**重启一次 Antigravity**，即可在左侧「扩展插件」与右侧辅助栏看到 **「Codex 对话」** 与 **「三模型额度」**。
+2. 打开 **扩展插件（Plugins）** 确认对应插件已启用。
+3. 将对话底栏权限档位设为 **自动判断**；首次调用 `codex_start` / `codex_wait` 时各选一次 **`Yes, and always allow`**，之后在任意工作区或空白对话中喊“交给 GPT”即可全程无打扰执行。
+
+---
+
+## 日常使用口令速查
+
+| 你怎么说 | 会发生什么 |
+| :--- | :--- |
+| 普通提问 / 日常小改（不提 GPT） | **Gemini 直接完成**，响应最快、不闲置 Gemini 额度 |
+| “把这个重构**交给 GPT** 写，顺便跑完单测” | Gemini 澄清边界 → 编译任务书 → 调 `codex_start` 异步派单 → 增量播报 → 读真实 Diff 四段式人话讲解 |
+| “这个核心模块**很复杂、不能出错**，帮我改一下” | Gemini 识别高复杂度，**主动弹 `ask_question`** 让你一键决定交给 Codex 还是 Gemini 直接做 |
+| “**让 GPT 帮我查一下 / 审查一下**这个仓库有没有隐患” | 自动以 `sandbox="read-only"` 派发只读任务（即使在空白非 Git 对话也能直接跑通） |
+| 需要临时锁定“绝不让 Gemini 改业务代码” | 设置环境变量 `ENFORCE_ORCHESTRATOR_STRICT=1` 或在工作区根目录新建 `.codex/strict_mode.lock` 启用严格写保护 Hook |
 
 ---
 
@@ -124,62 +188,79 @@ python scripts/install.py --uninstall all
 
 ```mermaid
 flowchart LR
-    U[用户] <--> G["Gemini (Antigravity)<br/>口令总控层 & 人话翻译官"]
+    U[用户] <--> G["Gemini (Antigravity)<br/>口令总控 · 任务书编译 · 人话讲解"]
     G <-->|异步 Stdio MCP<br/>codex_start / codex_wait / codex_resume| B["codex_async_mcp.py<br/>（纯 Python 标准库）"]
-    B -->|UTF-8 stdin + JSONL 事件流<br/>--output-schema| C["codex.exe exec / resume<br/>（本地 OpenAI Codex CLI）"]
+    B -->|UTF-8 stdin + JSONL 事件流<br/>--output-schema| C["codex exec / resume<br/>（本地 OpenAI Codex CLI）"]
     C <--> R[Git 工作区]
     B -->|events.jsonl / report.json| J["~/.codex/orchestrator_jobs/"]
-    J -.->|只读回放| H["原生 Sidecar：Codex 对话面板"]
-    Q["原生 Sidecar：三模型额度面板"] -.->|agy usage --json| A["Antigravity CLI"]
+    J -.->|只读回放| H["原生 Sidecar：Codex 对话"]
+    Q["原生 Sidecar：三模型额度"] -.->|agy usage --json| A["Antigravity CLI"]
     Q -.->|codex app-server v2 RPC<br/>account/rateLimits/read| C2["本地 Codex App Server"]
 ```
 
----
+### 隐私与安全设计
 
-## 目录结构
-
-```text
-.
-├── README.md                                 # 简体中文文档（默认）
-├── README.en.md                              # 英文文档
-├── LICENSE                                   # MIT 开源协议
-├── GEMINI.md                                 # 工作区 Gemini 总控规则模板
-├── AGENTS.md                                 # Codex 执行层与防作弊规则模板
-├── docs/images/                              # 效果预览截图
-├── codex-history-ui/                         # 「Codex 对话」原生 Sidecar 源码
-├── plugins/
-│   └── tri-quota-monitor/                    # 「三模型额度」独立原生 Sidecar 插件源码
-├── .agents/
-│   ├── hooks.json                            # 可选严格模式写保护 Hook（默认放行）
-│   ├── scripts/guard_orchestrator_writes.py  # 严格锁脚本（ENFORCE_ORCHESTRATOR_STRICT=1 开启）
-│   └── plugins/codex-orchestrator/           # 工作区版 Codex 编排插件与异步 MCP 桥接
-└── scripts/
-    ├── install.py                            # 统一模块化 / 一键全部安装器
-    ├── install_codex_orchestrator.py         # 编排插件同步与便携打包工具
-    └── tests/                                # 安装器自动化测试
-```
+- **绝不读取凭证文件**：两个插件与安装器均不读取 `~/.codex/auth.json` 或任何本地密钥，额度查询全部走官方公开协议（`agy usage --json` 与 `codex app-server` v2）。
+- **防作弊两级验收**：Codex 完工必须按 `report_schema.json` 回报实际运行过的测试命令，Gemini 同步拉取真实 `git diff`（含已暂存与已提交改动）做 L1/L2 验收，防止“删测试骗绿灯”。
+- **Windows 深度适配**：跳过 PowerShell 管道直接通过 UTF-8 `stdin` 传中文 Prompt（根治 CP936 `???` 乱码与非 TTY 假死），无控制台黑框闪烁，取消或退出时清理整棵子进程树。
 
 ---
 
-## 运行全部测试
+## 常见问题与排错
+
+<details>
+<summary><strong>1. 安装完重启 Antigravity 后，左侧栏没有出现「Codex 对话」或「三模型额度」？</strong></summary>
+
+1. 确认已安装到**全局目录** `~/.gemini/config/plugins/`（Antigravity 只从全局插件目录加载 Sidecar UI，不会加载工作区 `.agents/plugins/` 里的 Sidecar）。
+2. 检查 `~/.gemini/config/plugins/` 下**不能**留有旧备份目录（如 `codex-orchestrator.bak`）：Antigravity 会扫描所有子目录，两个同名 `plugin.json` 会发生冲突并静默丢弃其中一个。
+3. 检查 `~/.gemini/config/config.json` 中对应插件未被设为 `"enabled": false`。
+
+</details>
+
+<details>
+<summary><strong>2. 为什么 Codex 执行完的任务在 ChatGPT 网页版里看不到？</strong></summary>
+
+本地 `codex` CLI（无论命令行还是桌面端）的所有记录只保存在本机，不会同步到 `chatgpt.com` 网页聊天记录。本项目配套的 **「Codex 对话」原生 Sidecar 面板** 就是专门用来在 Antigravity 内直接以聊天气泡 + 可折叠工具流回放每次派单的完整记录。
+
+</details>
+
+<details>
+<summary><strong>3. 为什么每次调 Codex 都弹出「Allow ...」确认框？</strong></summary>
+
+请检查两处：① 将 Antigravity 输入框底栏从「请求审阅」切回 **自动判断**；② 首次触发 `codex_start` / `codex_wait` 时选择第 3 项 **`Yes, and always allow`**，之后即永久免确认。
+
+</details>
+
+<details>
+<summary><strong>4. 新版 Codex CLI 报错不支持 <code>codex mcp-server</code> 或 <code>--full-auto</code>？</strong></summary>
+
+OpenAI 已在 Codex `0.154.0` 起移除这两个旧接口。本项目原生适配 `0.154+`（已在 `0.174.0` 实测），底层使用 `codex exec` + `-s workspace-write` + `-c approval_policy="never"`，彻底避开过时参数。
+
+</details>
+
+---
+
+## 本地开发与测试
 
 ```bash
-# 统一安装器与编排安装脚本测试
+# 1. 统一安装器与便携打包测试（11 tests）
 python -m unittest discover -s scripts/tests -v
 
-# 异步 MCP 桥接测试
+# 2. 异步 MCP 桥接测试（12 tests）
 python -m unittest discover -s .agents/plugins/codex-orchestrator/tests -v
 
-# 写保护 Hook 测试
+# 3. 可选严格写保护 Hook 测试（13 tests）
 python -m unittest discover -s .agents/tests -v
 
-# 两个原生 Sidecar UI 单元测试（Node.js）
+# 4. 「Codex 对话」Sidecar 单元测试（8 tests）
 node codex-history-ui/sidecars/codex_history/tests/test_codex_history.mjs
+
+# 5. 「三模型额度」Sidecar 单元测试（10 tests）
 node plugins/tri-quota-monitor/sidecars/tri_quota/tests/test_tri_quota.mjs
 ```
 
 ---
 
-## 开源协议
+## 开源协议与支持
 
-[MIT](./LICENSE)
+本项目基于 [MIT License](./LICENSE) 开源。如果这套双 AI 协作工作流帮你省下了切换窗口和反复扯皮的时间，欢迎点一个 **Star ⭐** 或提 Issue / PR 一起打磨！
