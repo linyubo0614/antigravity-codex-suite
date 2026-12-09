@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>三模型额度</title>
+    <script src="/preload.js"></script>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div id="app" class="shell">
+      <header class="topbar">
+        <div class="topbar-inner">
+          <div class="topbar-left">
+            <div class="brand-title-row">
+              <img class="brand-logo" src="/logo.svg" alt="" width="20" height="20" />
+              <h1 class="brand-title">用量总览</h1>
+              <span id="updated-stamp" class="updated-stamp mono">正在加载…</span>
+            </div>
+          </div>
+
+          <div class="topbar-right">
+            <div id="source-badges" class="source-badges" aria-label="数据源状态"></div>
+            <button id="refresh-btn" class="refresh-btn" type="button" title="强制刷新（10 秒防抖）">
+              <svg
+                class="refresh-icon"
+                width="13"
+                height="13"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2.1"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                <polyline points="21 3 21 9 15 9" />
+              </svg>
+              <span id="refresh-label">刷新</span>
+            </button>
+          </div>
+        </div>
+        <div id="notice-bar" class="notice-bar hidden" role="status" aria-live="polite"></div>
+      </header>
+
+      <main class="content">
+        <section id="quota-grid" class="quota-grid" aria-label="三模型额度卡片">
+          <!-- Initial skeleton cards replaced immediately on first load -->
+          <article class="quota-card skeleton-card" aria-hidden="true">
+            <div class="sk-line sk-head"></div>
+            <div class="sk-sep"></div>
+            <div class="sk-row">
+              <div class="sk-col"><div class="sk-line sk-w60"></div><div class="sk-line sk-w85"></div></div>
+              <div class="sk-ring"></div>
+            </div>
+            <div class="sk-sep"></div>
+            <div class="sk-row">
+              <div class="sk-col"><div class="sk-line sk-w55"></div><div class="sk-line sk-w80"></div></div>
+              <div class="sk-ring"></div>
+            </div>
+          </article>
+          <article class="quota-card skeleton-card" aria-hidden="true">
+            <div class="sk-line sk-head"></div>
+            <div class="sk-sep"></div>
+            <div class="sk-row">
+              <div class="sk-col"><div class="sk-line sk-w60"></div><div class="sk-line sk-w85"></div></div>
+              <div class="sk-ring"></div>
+            </div>
+            <div class="sk-sep"></div>
+            <div class="sk-row">
+              <div class="sk-col"><div class="sk-line sk-w55"></div><div class="sk-line sk-w80"></div></div>
+              <div class="sk-ring"></div>
+            </div>
+          </article>
+          <article class="quota-card skeleton-card" aria-hidden="true">
+            <div class="sk-line sk-head"></div>
+            <div class="sk-sep"></div>
+            <div class="sk-row">
+              <div class="sk-col"><div class="sk-line sk-w60"></div><div class="sk-line sk-w85"></div></div>
+              <div class="sk-ring"></div>
+            </div>
+            <div class="sk-sep"></div>
+            <div class="sk-row">
+              <div class="sk-col"><div class="sk-line sk-w55"></div><div class="sk-line sk-w80"></div></div>
+              <div class="sk-ring"></div>
+            </div>
+          </article>
+        </section>
+
+        <section id="banked-bar" class="banked-bar hidden"></section>
+      </main>
+
+      <footer class="footer">
+        <span>双官方合规通道（agy CLI · codex app-server v2）· 0 Token 消耗 · 0 凭证读取</span>
+        <span id="poll-meta" class="mono">可见时每 60s 静默同步</span>
+      </footer>
+    </div>
+
+    <script src="/app.js"></script>
+  </body>
+</html>

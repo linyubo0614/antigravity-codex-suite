@@ -1,0 +1,10 @@
+{
+  "name": "tri-quota-monitor",
+  "displayName": "三模型额度监控",
+  "version": "1.0.0",
+  "logo": "assets/logo.svg",
+  "description": "原生 Sidecar 三模型并列额度监控面板：同时展示 Antigravity 内置 Gemini、Claude & GPT 与本机 Codex / GPT 订阅的每周限额及 5 小时限额，零 MCP 污染、零凭证读取。",
+  "author": {
+    "name": "Tri-Quota Monitor"
+  }
+}

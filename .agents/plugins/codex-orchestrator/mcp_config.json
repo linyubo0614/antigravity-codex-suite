@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "codex-orchestrator-bridge": {
+      "command": "python",
+      "args": [
+        "-u",
+        ".agents/plugins/codex-orchestrator/server/codex_async_mcp.py"
+      ],
+      "env": {
+        "PYTHONUTF8": "1",
+        "PYTHONIOENCODING": "utf-8",
+        "CODEX_EXE_PATH": "codex"
+      }
+    }
+  }
+}

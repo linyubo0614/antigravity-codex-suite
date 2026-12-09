@@ -1,0 +1,28 @@
+{
+  "command": "node.exe",
+  "args": [
+    "main.mjs"
+  ],
+  "restart_policy": "always",
+  "display_name": "三模型额度",
+  "description": "三模型并列额度监控面板：同时展示 Antigravity 内置 Gemini、Claude & GPT 与本机 Codex / GPT 订阅的每周限额与 5 小时限额。",
+  "has_web_ui": true,
+  "agent_permissions": {
+    "allows_user_interactions": false
+  },
+  "ui_config": {
+    "display_name": "三模型额度",
+    "views": [
+      {
+        "path": "/pane",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "三模型额度"
+      },
+      {
+        "path": "/global",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_SIDEBAR",
+        "title": "三模型额度"
+      }
+    ]
+  }
+}

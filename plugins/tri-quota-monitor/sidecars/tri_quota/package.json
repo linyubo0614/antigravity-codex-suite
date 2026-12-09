@@ -1,0 +1,6 @@
+{
+  "name": "tri-quota-monitor-sidecar",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Native Antigravity Sidecar UI backend for tri-model quota monitoring (Gemini, Antigravity Claude & GPT, Codex / GPT)."
+}

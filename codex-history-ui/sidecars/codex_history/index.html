@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Codex 对话</title>
+  <link rel="icon" href="/logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/preload.js"></script>
+  <script defer src="/app.js"></script>
+</head>
+<body data-view="global">
+  <header class="topbar">
+    <div class="brand"><img src="/logo.svg" alt="" width="23" height="23"><h1>Codex 对话</h1></div>
+    <div class="top-actions">
+      <span id="live" class="live" hidden>任务运行中</span>
+      <button id="refresh" type="button">刷新</button>
+    </div>
+  </header>
+  <div id="notice" class="notice" role="status" hidden></div>
+  <nav class="mobile-nav" aria-label="面板">
+    <button id="show-list" type="button" aria-pressed="true">任务列表</button>
+    <button id="show-detail" type="button" aria-pressed="false">对话回放</button>
+  </nav>
+  <main class="layout">
+    <aside class="sidebar" aria-label="任务列表">
+      <div class="filters">
+        <input id="search" type="search" aria-label="搜索任务" placeholder="搜索任务、目录或会话">
+        <select id="status" aria-label="筛选状态">
+          <option value="">全部状态</option>
+          <option value="running">运行中</option>
+          <option value="completed">已完成</option>
+          <option value="failed">失败</option>
+          <option value="cancelled">已取消</option>
+          <option value="blocked">受阻</option>
+          <option value="needs_clarification">待澄清</option>
+        </select>
+      </div>
+      <div id="job-list" class="job-list"><p class="empty">正在读取任务…</p></div>
+    </aside>
+    <section id="detail" class="detail" aria-label="对话回放"><p class="empty">选择任务查看对话。</p></section>
+  </main>
+</body>
+</html>

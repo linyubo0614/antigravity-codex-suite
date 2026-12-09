@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CodexExecutionReport",
+  "description": "Structured final execution report returned by OpenAI Codex CLI via --output-schema.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "status",
+    "summary",
+    "changed_files",
+    "commands_run",
+    "test_passed",
+    "blockers",
+    "questions_for_user"
+  ],
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": [
+        "completed",
+        "blocked",
+        "needs_clarification"
+      ],
+      "description": "Final execution status of the delegated task."
+    },
+    "summary": {
+      "type": "string",
+      "description": "Concise summary of the implementation, verification results, or stop reason."
+    },
+    "changed_files": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "List of created, modified, or deleted file paths relative to the workspace."
+    },
+    "commands_run": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Exact build, lint, or test commands actually executed by Codex."
+    },
+    "test_passed": {
+      "type": "boolean",
+      "description": "True only when required verification tests actually ran and passed."
+    },
+    "blockers": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Blocking issues preventing completion; empty array if none."
+    },
+    "questions_for_user": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Ambiguities or decisions requiring user input; empty array if none."
+    }
+  }
+}

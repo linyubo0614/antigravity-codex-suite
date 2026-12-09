@@ -1,0 +1,17 @@
+{
+  "guard-orchestrator-writes": {
+    "enabled": true,
+    "PreToolUse": [
+      {
+        "matcher": "edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -u scripts\\guard_orchestrator_writes.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
