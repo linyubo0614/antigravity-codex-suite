@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { link, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { Readable } from "node:stream";
 import os from "node:os";
 import path from "node:path";
 import test, { after, before } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
-import { discoverJobDirs, getJob, listJobs } from "../jobs_reader.mjs";
+import { discoverJobDirs, getJob, getModelsInfo, listJobs, saveModelPrefs } from "../jobs_reader.mjs";
 import { createStandaloneServer, isMainEntryModule } from "../main.mjs";
 
 const initial = "20261209-003146-d855d4";
@@ -196,7 +197,8 @@ before(async () => {
   };
   await writeJob(workspaceDir, initial, {
     "meta.json": JSON.stringify({ started_at: "2026-12-09T00:31:46+08:00", finished_at: "2026-12-09T00:32:03+08:00",
-      status: "completed", mode: "exec", cwd: "/work/chat" }),
+      status: "completed", mode: "exec", cwd: "/work/chat", model: "gpt-direct", reasoning_effort: "high",
+      command: ["codex", "exec", "-m", "gpt-legacy", "-c", 'model_reasoning_effort="low"', "-"] }),
     "prompt.txt": "\n## 搜索 回放\n完整任务书",
     "events.jsonl": jsonLines(
       { type: "thread.started", thread_id: session },
@@ -213,7 +215,8 @@ before(async () => {
   });
   await writeJob(globalDir, followup, {
     "meta.json": JSON.stringify({ started_at: "2026-12-09T03:31:46+08:00", status: "failed", mode: "resume",
-      session_id: session, cwd: "X:\\work\\chat" }),
+      session_id: session, cwd: "X:\\work\\chat",
+      command: ["codex", "exec", "resume", "-m", "gpt-legacy", "-c", 'model_reasoning_effort="low"', session, "-"] }),
     "prompt.txt": "# 接续检查",
     "report.json": '{"status":',
   });
@@ -330,6 +333,164 @@ test("serves all standalone routes and rejects invalid requests", async (t) => {
   assert.equal((await fetch(base + "/api/jobs", { headers: { Origin: "http://localhost:9999" } })).status, 403);
 });
 
+async function modelFixture(name) {
+  const directory = path.join(fixture, name);
+  await mkdir(directory);
+  const model = (slug, visibility, ...efforts) => ({
+    slug, visibility, display_name: slug.toUpperCase(), default_reasoning_level: efforts[0],
+    supported_reasoning_levels: efforts.map((effort) => ({ effort })),
+  });
+  const config = [
+    "model = 'gpt-wide' # default", '"model_reasoning_effort" = "medium"', 'providers = ["a", # inline comment',
+    '  "b", ]', 'note = """', "model = 'not-a-key'", '"""', "[profiles.other]", 'model = "ignored"',
+    'nested = { enabled = true }',
+  ].join("\n");
+  await writeFile(path.join(directory, "config.toml"), config, "utf8");
+  await writeFile(path.join(directory, "models_cache.json"), JSON.stringify({ models: [
+    model("gpt-wide", "list", "medium", "high"), model("gpt-hidden", "hide", "low"),
+    model("gpt-small", "list", "low"),
+  ] }), "utf8");
+  return { CODEX_HOME: directory };
+}
+
+test("reads the model catalog, top-level Codex defaults and historical job selections", async () => {
+  const modelEnv = await modelFixture("models");
+  const info = getModelsInfo(modelEnv);
+  assert.deepEqual(info, {
+    models: [
+      { slug: "gpt-wide", display_name: "GPT-WIDE", default_reasoning_level: "medium", efforts: ["medium", "high"] },
+      { slug: "gpt-small", display_name: "GPT-SMALL", default_reasoning_level: "low", efforts: ["low"] },
+    ],
+    config_defaults: { model: "gpt-wide", reasoning_effort: "medium" },
+    prefs: { model: "", reasoning_effort: "", updated_at: "" },
+    effective: { model: "gpt-wide", reasoning_effort: "medium" },
+    cache_available: true,
+  });
+  const direct = (await getJob(initial, env)).summary;
+  assert.deepEqual([direct.model, direct.reasoning_effort], ["gpt-direct", "high"]);
+  const legacy = (await getJob(followup, env)).summary;
+  assert.deepEqual([legacy.model, legacy.reasoning_effort], ["gpt-legacy", "low"]);
+  const old = (await getJob(ongoing, env)).summary;
+  assert.deepEqual([old.model, old.reasoning_effort], [null, null]);
+});
+
+test("atomically saves model preferences, validates changes and resets to Codex defaults", async () => {
+  const modelEnv = await modelFixture("save-models");
+  const file = path.join(modelEnv.CODEX_HOME, "orchestrator_prefs.json");
+  const configFile = path.join(modelEnv.CODEX_HOME, "config.toml");
+  const config = await readFile(configFile);
+  const result = saveModelPrefs({ model: "gpt-wide", reasoning_effort: "high" }, modelEnv);
+  assert.deepEqual(result.effective, { model: "gpt-wide", reasoning_effort: "high" });
+  assert.match(result.prefs.updated_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$/);
+  const saved = await readFile(file, "utf8");
+  assert.equal(saved, JSON.stringify(result.prefs, null, 2) + "\n");
+  for (const invalid of [{ model: "../fake" }, { model: "unknown" }, { model: null },
+    { model: "gpt-small", reasoning_effort: "high" }, { reasoning_effort: null }]) {
+    assert.throws(() => saveModelPrefs(invalid, modelEnv), /model|reasoning_effort/);
+    assert.equal(await readFile(file, "utf8"), saved);
+  }
+  const switched = saveModelPrefs({ model: "gpt-small" }, modelEnv);
+  assert.equal(switched.prefs.reasoning_effort, "");
+  assert.equal(switched.effective.reasoning_effort, "medium");
+  assert.equal(saveModelPrefs({ model: "gpt-hidden", reasoning_effort: "low" }, modelEnv).prefs.model, "gpt-hidden");
+  const reset = saveModelPrefs({ model: "", reasoning_effort: "" }, modelEnv);
+  assert.deepEqual(reset.effective, reset.config_defaults);
+  assert.deepEqual(await readFile(configFile), config);
+});
+
+test("degrades with missing or malformed sources and refuses a linked preferences file", async () => {
+  const missing = { CODEX_HOME: path.join(fixture, "missing-models", "nested") };
+  assert.deepEqual(getModelsInfo(missing).models, []);
+  assert.equal(getModelsInfo(missing).cache_available, false);
+  assert.deepEqual(saveModelPrefs({ model: "custom:v1", reasoning_effort: "ultra" }, missing).effective,
+    { model: "custom:v1", reasoning_effort: "ultra" });
+  assert.throws(() => saveModelPrefs({ reasoning_effort: "unsupported" }, missing), /reasoning_effort/);
+
+  const modelEnv = await modelFixture("bad-models");
+  const config = path.join(modelEnv.CODEX_HOME, "config.toml");
+  const cache = path.join(modelEnv.CODEX_HOME, "models_cache.json");
+  const configText = await readFile(config);
+  await writeFile(config, '[profiles.broken\n', "utf8");
+  assert.deepEqual(getModelsInfo(modelEnv).models, []);
+  assert.equal(getModelsInfo(modelEnv).cache_available, false);
+  await writeFile(config, configText);
+  await writeFile(cache, '{"models":', "utf8");
+  assert.equal(getModelsInfo(modelEnv).cache_available, false);
+  assert.equal(getModelsInfo(modelEnv).config_defaults.model, "gpt-wide");
+  await symlink(missing.CODEX_HOME, path.join(modelEnv.CODEX_HOME, "orchestrator_prefs.json"),
+    process.platform === "win32" ? "junction" : "dir");
+  assert.throws(() => saveModelPrefs({ model: "" }, modelEnv), /symbolic link/);
+  assert.equal(getModelsInfo(missing).prefs.model, "custom:v1");
+});
+
+test("serves standalone model preferences with origin, method and body limits", async (t) => {
+  const modelEnv = await modelFixture("prefs-api");
+  const previous = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = modelEnv.CODEX_HOME;
+  t.after(() => {
+    if (previous === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = previous;
+  });
+  const server = createStandaloneServer();
+  await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const post = (body, options) => fetch(base + "/api/prefs", { method: "POST", body, ...options });
+  const response = await fetch(base + "/api/models");
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), getModelsInfo(modelEnv));
+  const saved = await post(JSON.stringify({ model: "gpt-small", reasoning_effort: "low" }),
+    { headers: { Origin: base, "Content-Type": "application/json" } });
+  assert.equal(saved.status, 200);
+  assert.equal((await saved.json()).effective.model, "gpt-small");
+  for (const body of ['{', 'null', '{"reasoning_effort":"high"}']) {
+    const rejected = await post(body);
+    assert.equal(rejected.status, 400);
+    assert.equal(typeof (await rejected.json()).error, "string");
+  }
+  assert.equal((await post('{"model":""}', { headers: { Origin: "https://example.test" } })).status, 403);
+  assert.equal((await fetch(base + "/api/jobs", { method: "POST" })).status, 405);
+  assert.equal((await post("x".repeat(16385))).status, 413);
+  const chunks = Readable.from([Buffer.alloc(8192), Buffer.alloc(8192), Buffer.alloc(1)]);
+  assert.equal((await post(chunks, { duplex: "half" })).status, 413);
+  assert.equal(getModelsInfo(modelEnv).prefs.model, "gpt-small");
+});
+
+test("registers native model routes and accepts the SDK body formats", async () => {
+  const modelEnv = await modelFixture("native-prefs");
+  const directory = path.join(fixture, "native-runtime");
+  const sdk = path.join(directory, "node_modules", "sidecar_sdk");
+  await mkdir(sdk, { recursive: true });
+  await Promise.all(["main.mjs", "jobs_reader.mjs"].map((file) =>
+    copyFile(fileURLToPath(new URL(`../${file}`, import.meta.url)), path.join(directory, file))));
+  await writeFile(path.join(sdk, "package.json"), '{"type":"module","exports":"./index.mjs"}', "utf8");
+  await writeFile(path.join(sdk, "index.mjs"), `
+    import assert from "node:assert/strict";
+    export class Response {}
+    export class SidecarApp {
+      routes = new Map();
+      page() {}
+      api(route, handler, method) { this.routes.set(method + " " + route, handler); }
+      async run() {
+        const models = this.routes.get("GET /api/models");
+        const save = this.routes.get("POST /api/prefs");
+        assert.equal((await models()).effective.model, "gpt-wide");
+        assert.equal((await save({ model: "gpt-small" })).effective.model, "gpt-small");
+        assert.equal((await save('{"reasoning_effort":"low"}')).effective.reasoning_effort, "low");
+        assert.equal((await save({ body: '{"model":""}' })).prefs.model, "");
+        assert.equal((await save({ body: { reasoning_effort: "high" } })).prefs.reasoning_effort, "high");
+        assert.match((await save({ model: "missing" })).error, /Unknown model/);
+      }
+    }`, "utf8");
+  const result = spawnSync(process.execPath, [path.join(directory, "main.mjs")], {
+    env: { ...process.env, ...modelEnv, CODEX_HISTORY_NO_LISTEN: "0", ANTIGRAVITY_SIDECAR_WEB_PORT: "12345" },
+    encoding: "utf8", timeout: 5000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(getModelsInfo(modelEnv).prefs.reasoning_effort, "high");
+});
+
 test("recognizes the executable entry and exits when imported or guarded", () => {
   const url = new URL("../main.mjs", import.meta.url);
   const filename = fileURLToPath(url);
@@ -368,4 +529,125 @@ test("validates the native sidecar manifest, package metadata, and icon", async 
   assert.match(logo, /prefers-color-scheme: dark\) \{[^}]*stroke: #e6e4e0/);
   assert.match(logo, /<path [^>]*\/>[\s\S]*<\/svg>\s*$/);
   assert.doesNotMatch(logo, /<(?:rect|script|image)\b/);
+});
+
+test("renders topbar model/effort selectors, persists changes via /api/prefs, and shows job model badge", async () => {
+  const modelsFixture = {
+    models: [
+      { slug: "gpt-wide", display_name: "GPT Wide", default_reasoning_level: "medium", efforts: ["low", "medium", "high", "ultra"] },
+      { slug: "gpt-small", display_name: "GPT Small", default_reasoning_level: "low", efforts: ["low", "medium"] },
+    ],
+    config_defaults: { model: "gpt-wide", reasoning_effort: "medium" },
+    prefs: { model: "", reasoning_effort: "", updated_at: "" },
+    effective: { model: "gpt-wide", reasoning_effort: "medium" },
+    cache_available: true,
+  };
+  let state = structuredClone(modelsFixture);
+  const posts = [];
+  const jobWithModel = {
+    summary: {
+      job_id: initial, title: "模型回放", status: "completed", mode: "exec", source: "全局",
+      model: "gpt-wide", reasoning_effort: "high", token_usage: { input_tokens: 10, output_tokens: 5 },
+    },
+    prompt: "检查模型",
+    events: [agentMessage("完成")],
+    related_jobs: [],
+  };
+  const elements = new Map();
+  function getElementById(id) {
+    if (!elements.has(id)) {
+      elements.set(id, {
+        value: "",
+        disabled: false,
+        hidden: false,
+        textContent: "",
+        innerHTML: "",
+        contains: () => false,
+        querySelectorAll: () => [],
+        addEventListener(type, listener) { this[type] = listener; },
+        setAttribute() {},
+      });
+    }
+    return elements.get(id);
+  }
+  runInNewContext(await readFile(new URL("../app.js", import.meta.url), "utf8"), {
+    document: { getElementById, body: { dataset: {} }, addEventListener() {} },
+    window: { addEventListener() {} },
+    location: { search: `?id=${initial}` },
+    URLSearchParams,
+    clearTimeout,
+    setTimeout: () => 1,
+    fetch: async (route, init) => {
+      if (route === "/api/models") return { ok: true, json: async () => structuredClone(state) };
+      if (route === "/api/prefs" && init?.method === "POST") {
+        const body = JSON.parse(init.body);
+        posts.push(body);
+        if (body.model === "bad-model") return { ok: false, json: async () => ({ error: "Unknown model" }) };
+        const nextModel = Object.hasOwn(body, "model") ? body.model : state.prefs.model;
+        let nextEffort = Object.hasOwn(body, "reasoning_effort") ? body.reasoning_effort : state.prefs.reasoning_effort;
+        const entry = state.models.find((m) => m.slug === (nextModel || state.config_defaults.model));
+        if (nextEffort && entry && !entry.efforts.includes(nextEffort) && !Object.hasOwn(body, "reasoning_effort")) {
+          nextEffort = "";
+        }
+        state = {
+          ...state,
+          prefs: { model: nextModel, reasoning_effort: nextEffort, updated_at: "2026-12-09T06:40:00+00:00" },
+          effective: {
+            model: nextModel || state.config_defaults.model,
+            reasoning_effort: nextEffort || state.config_defaults.reasoning_effort,
+          },
+        };
+        return { ok: true, json: async () => structuredClone(state) };
+      }
+      if (route.startsWith("/api/job?")) return { ok: true, json: async () => jobWithModel };
+      return { ok: true, json: async () => ({ jobs: [jobWithModel.summary], has_running: false }) };
+    },
+  });
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+
+  const modelSelect = getElementById("model-select");
+  const effortSelect = getElementById("effort-select");
+  const notice = getElementById("notice");
+  const detail = getElementById("detail");
+  const list = getElementById("job-list");
+
+  assert.equal(modelSelect.disabled, false);
+  assert.equal(effortSelect.disabled, false);
+  assert.match(modelSelect.innerHTML, /跟随默认 \(GPT Wide\)/);
+  assert.match(modelSelect.innerHTML, /value="gpt-small"/);
+  assert.match(effortSelect.innerHTML, /value="ultra"/);
+  assert.match(detail.innerHTML, /<span class="meta-model">模型 gpt-wide · high<\/span>/);
+  assert.match(list.innerHTML, /gpt-wide/);
+
+  // Pick high effort then switch to gpt-small (which does not support ultra/high).
+  effortSelect.value = "ultra";
+  await effortSelect.change();
+  await new Promise(setImmediate);
+  assert.deepEqual(posts.at(-1), { reasoning_effort: "ultra" });
+  assert.equal(effortSelect.value, "ultra");
+  assert.match(notice.textContent, /GPT Wide · ultra/);
+
+  modelSelect.value = "gpt-small";
+  await modelSelect.change();
+  await new Promise(setImmediate);
+  assert.deepEqual(posts.at(-1), { model: "gpt-small" });
+  assert.equal(modelSelect.value, "gpt-small");
+  assert.equal(effortSelect.value, "");
+  assert.doesNotMatch(effortSelect.innerHTML, /value="ultra"/);
+  assert.match(effortSelect.innerHTML, /value="low"/);
+
+  // Error response restores previous selection and shows error notice.
+  modelSelect.value = "bad-model";
+  await modelSelect.change();
+  await new Promise(setImmediate);
+  assert.equal(modelSelect.value, "gpt-small");
+  assert.match(notice.textContent, /保存模型偏好失败：Unknown model/);
+
+  // Reset back to Codex default.
+  modelSelect.value = "";
+  await modelSelect.change();
+  await new Promise(setImmediate);
+  assert.equal(modelSelect.value, "");
+  assert.match(notice.textContent, /已恢复跟随 Codex 默认配置/);
 });

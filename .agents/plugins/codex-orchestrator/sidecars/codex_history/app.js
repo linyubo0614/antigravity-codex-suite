@@ -8,6 +8,8 @@
   const status = byId("status");
   const refresh = byId("refresh");
   const notice = byId("notice");
+  const modelSelect = byId("model-select");
+  const effortSelect = byId("effort-select");
   const params = new URLSearchParams(location.search);
   document.body.dataset.screen = "list";
 
@@ -41,6 +43,12 @@
     ["running", "运行中"], ["completed", "已完成"], ["failed", "失败"],
     ["cancelled", "已取消"], ["blocked", "受阻"], ["needs_clarification", "待澄清"],
   ]);
+  const effortLabels = new Map([
+    ["minimal", "minimal · 极简"], ["low", "low · 低"], ["medium", "medium · 中"],
+    ["high", "high · 高"], ["xhigh", "xhigh · 极高"], ["max", "max · 最大"], ["ultra", "ultra · 极限"],
+  ]);
+  const fallbackEfforts = ["low", "medium", "high", "xhigh", "max", "ultra"];
+  const effortLabel = (value) => effortLabels.get(value) ?? value;
   const labels = new Map([
     ["thread.started", "会话开始"], ["agent_message", "Codex"],
     ["command_execution", "命令"], ["file_change", "文件改动"],
@@ -213,14 +221,18 @@
 
   let jobs = [];
   let current = null;
+  let modelsInfo = null;
   let selected = params.get("id");
   let hasRunning = false;
   let showTools = false;
   let listVersion = 0;
   let detailVersion = 0;
+  let modelsVersion = 0;
+  let prefsSaving = false;
   let pollInFlight = false;
   let pollTimer;
   let searchTimer;
+  let noticeTimer;
 
   function screen(value) {
     document.body.dataset.screen = value;
@@ -228,27 +240,150 @@
     byId("show-detail").setAttribute("aria-pressed", String(value === "detail"));
   }
 
-  function setNotice(message = "") {
+  function setNotice(message = "", autoClearMs = 0) {
+    clearTimeout(noticeTimer);
     notice.textContent = message;
     notice.hidden = !message;
+    if (message && autoClearMs > 0) {
+      noticeTimer = setTimeout(() => {
+        if (notice.textContent === message) {
+          notice.textContent = "";
+          notice.hidden = true;
+        }
+      }, autoClearMs);
+    }
   }
 
-  async function request(route, query, silent) {
+  async function request(route, query, silent, options) {
     const fetchImpl = window.sidecar?.fetch ? window.sidecar.fetch.bind(window.sidecar) : fetch;
     const suffix = query ? `?${new URLSearchParams(query)}` : "";
-    const response = await fetchImpl(route + suffix, {
-      headers: silent ? { "X-Sidecar-Background-Poll": "1" } : undefined,
-    });
+    const headers = { ...(options?.headers || {}) };
+    if (silent) headers["X-Sidecar-Background-Poll"] = "1";
+    const init = Object.keys(headers).length || options?.method
+      ? { ...options, headers: Object.keys(headers).length ? headers : undefined }
+      : undefined;
+    const response = await fetchImpl(route + suffix, init);
     const data = await response.json();
     if (data.error || response.ok === false) throw new Error(data.error || "读取失败");
     return data;
+  }
+
+  function formatModelTag(model, effort) {
+    if (!model && !effort) return "";
+    return [model, effort].filter(Boolean).join(" · ");
+  }
+
+  function findModelEntry(slug) {
+    if (!slug || !Array.isArray(modelsInfo?.models)) return null;
+    return modelsInfo.models.find((item) => item.slug === slug) || null;
+  }
+
+  function renderModelControls() {
+    if (!modelSelect || !effortSelect) return;
+    if (!modelsInfo) {
+      modelSelect.innerHTML = '<option value="">模型列表暂不可用</option>';
+      effortSelect.innerHTML = '<option value="">跟随默认</option>';
+      modelSelect.value = "";
+      effortSelect.value = "";
+      modelSelect.disabled = true;
+      effortSelect.disabled = true;
+      return;
+    }
+    const models = Array.isArray(modelsInfo.models) ? modelsInfo.models : [];
+    const defaults = modelsInfo.config_defaults || { model: "", reasoning_effort: "" };
+    const prefs = modelsInfo.prefs || { model: "", reasoning_effort: "" };
+    const defaultModelEntry = findModelEntry(defaults.model);
+    const defaultModelLabel = defaults.model
+      ? `跟随默认 (${defaultModelEntry?.display_name || defaults.model})`
+      : "跟随 Codex 默认";
+
+    const modelOptions = [`<option value="">${esc(defaultModelLabel)}</option>`];
+    for (const item of models) {
+      modelOptions.push(`<option value="${esc(item.slug)}">${esc(item.display_name || item.slug)}</option>`);
+    }
+    if (prefs.model && !models.some((item) => item.slug === prefs.model)) {
+      modelOptions.push(`<option value="${esc(prefs.model)}">${esc(prefs.model)}</option>`);
+    }
+    modelSelect.innerHTML = modelOptions.join("");
+    modelSelect.value = prefs.model || "";
+
+    const activeSlug = prefs.model || defaults.model;
+    const activeEntry = findModelEntry(activeSlug);
+    const efforts = activeEntry?.efforts?.length
+      ? activeEntry.efforts
+      : (modelsInfo.cache_available ? [] : fallbackEfforts);
+    const defaultEffortHint = !prefs.model && defaults.reasoning_effort
+      ? defaults.reasoning_effort
+      : (activeEntry?.default_reasoning_level || defaults.reasoning_effort || "");
+    const defaultEffortLabel = defaultEffortHint ? `跟随默认 (${defaultEffortHint})` : "跟随默认";
+
+    const effortOptions = [`<option value="">${esc(defaultEffortLabel)}</option>`];
+    for (const level of efforts) {
+      effortOptions.push(`<option value="${esc(level)}">${esc(effortLabel(level))}</option>`);
+    }
+    if (prefs.reasoning_effort && !efforts.includes(prefs.reasoning_effort)) {
+      effortOptions.push(`<option value="${esc(prefs.reasoning_effort)}">${esc(effortLabel(prefs.reasoning_effort))}</option>`);
+    }
+    effortSelect.innerHTML = effortOptions.join("");
+    effortSelect.value = prefs.reasoning_effort || "";
+
+    const hasChoices = models.length > 0 || Boolean(prefs.model);
+    modelSelect.disabled = prefsSaving || !hasChoices;
+    effortSelect.disabled = prefsSaving || (!efforts.length && !prefs.reasoning_effort);
+    modelSelect.title = hasChoices
+      ? "派发新任务时默认使用的 Codex 模型（仅作用于编排器，不改 config.toml）"
+      : "未发现本地模型缓存（~/.codex/models_cache.json），沿用 Codex 默认";
+  }
+
+  async function loadModels(silent = false) {
+    if (!modelSelect || !effortSelect) return;
+    const version = ++modelsVersion;
+    try {
+      const data = await request("/api/models", null, silent);
+      if (version !== modelsVersion) return;
+      if (!data || !Array.isArray(data.models) || typeof data.prefs !== "object") return;
+      modelsInfo = data;
+      renderModelControls();
+    } catch {
+      if (version === modelsVersion && !modelsInfo) renderModelControls();
+    }
+  }
+
+  async function savePrefs(patch) {
+    if (prefsSaving) return;
+    prefsSaving = true;
+    renderModelControls();
+    try {
+      const data = await request("/api/prefs", null, false, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      if (data && Array.isArray(data.models) && typeof data.prefs === "object") {
+        modelsInfo = data;
+        const prefs = data.prefs || {};
+        const eff = data.effective || {};
+        const modelDisplay = findModelEntry(eff.model)?.display_name || eff.model || "Codex 默认";
+        const tag = formatModelTag(modelDisplay, eff.reasoning_effort);
+        if (!prefs.model && !prefs.reasoning_effort) {
+          setNotice(`已恢复跟随 Codex 默认配置${tag ? `（${tag}）` : ""}。`, 3000);
+        } else {
+          setNotice(`默认派单模型已设为 ${tag || modelDisplay}（后续新任务生效）。`, 3000);
+        }
+      }
+    } catch (error) {
+      setNotice(`保存模型偏好失败：${error.message}`);
+    } finally {
+      prefsSaving = false;
+      renderModelControls();
+    }
   }
 
   function renderList() {
     const html = jobs.map((job) => `
       <button class="job" type="button" data-job="${esc(job.job_id)}"${job.job_id === selected ? ' aria-current="true"' : ""}>
         <span class="job-heading"><strong>${esc(job.title)}</strong>${badge(job.status)}</span>
-        <span class="job-meta">${esc(job.source)} · ${esc(job.cwd_name || job.mode)} · ${esc(time(job.started_at))}</span>
+        <span class="job-meta">${esc([job.source, job.cwd_name || job.mode, job.model, time(job.started_at)].filter(Boolean).join(" · "))}</span>
       </button>`).join("") || '<p class="empty">没有符合条件的任务。</p>';
     replaceList(html);
   }
@@ -353,6 +488,7 @@
       ? `最终回复已合并到下方的「Codex 最终交付」卡片。${showTools ? "" : "勾选右上角可查看工具与命令记录。"}`
       : "暂无对话。启用工具与命令可查看执行记录。";
     const token = summary.token_usage;
+    const modelTag = formatModelTag(summary.model, summary.reasoning_effort);
     const roundBar = summary.session_id ? `
       <nav class="rounds" aria-label="会话轮次">
         ${rounds.map((round, i) => `<button type="button" data-round="${esc(round.job_id)}"
@@ -361,7 +497,7 @@
     detail.innerHTML = `
       <header class="session">
         <div class="session-title"><h2>${esc(summary.title)}</h2>${badge(summary.status)}</div>
-        <div class="meta"><span>${esc(summary.source)} · ${esc(summary.mode)}</span><span>${esc(time(summary.started_at))}</span>
+        <div class="meta"><span>${esc(summary.source)} · ${esc(summary.mode)}</span>${modelTag ? `<span class="meta-model">模型 ${esc(modelTag)}</span>` : ""}<span>${esc(time(summary.started_at))}</span>
           <span>耗时 ${esc(duration(summary.duration_seconds))}</span>
           <span>Token 输入 ${esc(number.format(token.input_tokens))} / 输出 ${esc(number.format(token.output_tokens))}</span></div>
         <div class="cwd" title="${esc(summary.session_id)}">${esc(summary.cwd || "工作目录未知")}</div>
@@ -511,10 +647,16 @@
     searchTimer = setTimeout(() => void loadList(), 200);
   });
   status.addEventListener("change", () => void loadList());
-  refresh.addEventListener("click", () => void loadList());
+  refresh.addEventListener("click", () => {
+    void loadList();
+    void loadModels();
+  });
+  modelSelect?.addEventListener("change", () => void savePrefs({ model: modelSelect.value }));
+  effortSelect?.addEventListener("change", () => void savePrefs({ reasoning_effort: effortSelect.value }));
   byId("show-list").addEventListener("click", () => screen("list"));
   byId("show-detail").addEventListener("click", () => screen("detail"));
   document.addEventListener("visibilitychange", schedulePoll);
   if (selected) screen("detail");
   void loadList();
+  void loadModels();
 })();

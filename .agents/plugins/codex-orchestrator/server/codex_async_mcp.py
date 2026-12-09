@@ -8,6 +8,8 @@ Exposes non-blocking orchestration tools over MCP stdio JSON-RPC 2.0:
   - codex_status
   - codex_list_jobs
   - codex_cancel
+  - codex_list_models
+  - codex_set_defaults
 
 Design highlights:
   - Pure Python 3.12 standard library (zero pip dependencies).
@@ -30,12 +32,16 @@ import datetime
 import json
 import logging
 import os
+import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+import tomllib
 import uuid
 from pathlib import Path
 from typing import Any
@@ -56,6 +62,8 @@ DEFAULT_CODEX_EXE = "codex"
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 VALID_SANDBOX_MODES = frozenset({"read-only", "workspace-write", "danger-full-access"})
 GIT_DIFF_EXCERPT_MAX_CHARS = 8000
+MODEL_SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+STANDARD_EFFORTS = frozenset({"minimal", "low", "medium", "high", "xhigh", "max", "ultra"})
 
 NOISE_EVENT_TYPES = frozenset(
     {
@@ -80,6 +88,175 @@ def _now_iso() -> str:
     return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
 
 
+def _codex_home() -> Path:
+    return Path(os.environ.get("CODEX_HOME", "").strip() or "~/.codex").expanduser().resolve()
+
+
+def _read_text(file: Path, *, follow_link: bool = False) -> str | None:
+    try:
+        if follow_link:
+            file = file.resolve(strict=True)
+            if file.name.lower() == "auth.json":
+                return None
+        entry = file.lstat()
+        if not stat.S_ISREG(entry.st_mode) or entry.st_nlink != 1:
+            return None
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+        with os.fdopen(os.open(file, flags), "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not os.path.samestat(info, entry):
+                return None
+            return stream.read().decode("utf-8")
+    except (OSError, RuntimeError, UnicodeError):
+        return None
+
+
+def _invalid_json_constant(value: str) -> None:
+    raise ValueError(f"Invalid JSON constant: {value}")
+
+
+def _read_json_object(file: Path, *, follow_link: bool = False) -> dict[str, Any]:
+    try:
+        value = json.loads(_read_text(file, follow_link=follow_link) or "", parse_constant=_invalid_json_constant)
+    except (ValueError, RecursionError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _string(value: Any) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _model_state() -> tuple[dict[str, Any], dict[str, list[str]]]:
+    home = _codex_home()
+    config_text = _read_text(home / "config.toml", follow_link=True)
+    try:
+        config = tomllib.loads(config_text) if config_text is not None else None
+    except (ValueError, RecursionError):
+        config = None
+    catalog = _read_json_object(home / "models_cache.json", follow_link=True).get("models")
+    catalog_available = isinstance(catalog, list) and bool(catalog) and all(
+        isinstance(entry, dict) and MODEL_SLUG.fullmatch(_string(entry.get("slug"))) for entry in catalog
+    )
+    cache_available = config is not None and catalog_available
+    models = []
+    known = {}
+    if catalog_available:
+        for entry in catalog:
+            slug = entry["slug"]
+            levels = entry.get("supported_reasoning_levels")
+            efforts = [
+                level["effort"] for level in levels
+                if isinstance(level, dict) and _string(level.get("effort"))
+            ] if isinstance(levels, list) else []
+            known[slug] = efforts
+            if cache_available and entry.get("visibility") == "list":
+                models.append({
+                    "slug": slug,
+                    "display_name": _string(entry.get("display_name")) or slug,
+                    "default_reasoning_level": _string(entry.get("default_reasoning_level")),
+                    "efforts": efforts,
+                })
+    prefs_file = home / "orchestrator_prefs.json"
+    raw = _read_json_object(prefs_file)
+    prefs = {key: _string(raw.get(key)) for key in ("model", "reasoning_effort", "updated_at")}
+    config = config or {}
+    defaults = {"model": _string(config.get("model")), "reasoning_effort": _string(config.get("model_reasoning_effort"))}
+    effective = {key: prefs[key] or defaults[key] for key in defaults}
+    return {
+        "models": models, "config_defaults": defaults, "prefs": prefs, "effective": effective,
+        "cache_available": cache_available, "prefs_file": str(prefs_file),
+    }, known
+
+
+def _supported_efforts(known: dict[str, list[str]], model: str) -> list[str] | frozenset[str]:
+    return known.get(model, []) if known else STANDARD_EFFORTS
+
+
+def _save_model_prefs(input: dict[str, Any]) -> dict[str, Any]:
+    info, known = _model_state()
+    file = Path(info["prefs_file"])
+    prefs = info["prefs"]
+    model = input.get("model", prefs["model"])
+    has_effort = "reasoning_effort" in input
+    effort = input.get("reasoning_effort", prefs["reasoning_effort"])
+    if not isinstance(model, str) or (model and not MODEL_SLUG.fullmatch(model)):
+        raise ValueError("Invalid model slug")
+    if model and known and model not in known:
+        raise ValueError(f"Unknown model: {model}")
+    supported = _supported_efforts(known, model or info["config_defaults"]["model"])
+    if effort and not has_effort and model != prefs["model"] and effort not in supported:
+        effort = ""
+    if has_effort and (not isinstance(effort, str) or (effort and effort not in supported)):
+        raise ValueError("Unsupported reasoning_effort for the selected model")
+
+    def reject_link() -> None:
+        if file.is_symlink() or file.is_junction():
+            raise ValueError("orchestrator_prefs.json cannot be a symbolic link")
+
+    updated = {
+        "model": model, "reasoning_effort": effort,
+        "updated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+    }
+    reject_link()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    stream = tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", newline="\n", dir=file.parent, prefix=file.name + ".", suffix=".tmp", delete=False,
+    )
+    temporary = Path(stream.name)
+    try:
+        with stream:
+            stream.write(json.dumps(updated, ensure_ascii=False, indent=2) + "\n")
+        reject_link()
+        temporary.replace(file)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return _model_state()[0]
+
+
+@dataclasses.dataclass(frozen=True)
+class ModelSelection:
+    model: str
+    reasoning_effort: str
+    model_source: str
+    cli_model: str
+    cli_effort: str
+
+    def metadata(self) -> dict[str, str]:
+        return {
+            "model": self.model,
+            "reasoning_effort": self.reasoning_effort,
+            "model_source": self.model_source,
+        }
+
+
+def _select_job_model(model: str, effort: str, extra_config: list[str]) -> ModelSelection:
+    info, known = _model_state()
+    prefs = info["prefs"]
+    defaults = info["config_defaults"]
+    extra = {}
+    for cfg in extra_config:
+        key, _, raw = cfg.partition("=")
+        key = key.strip().strip("'\"")
+        if key in ("model", "model_reasoning_effort"):
+            try:
+                extra[key] = _string(tomllib.loads(cfg).get(key))
+            except ValueError:
+                extra[key] = raw.strip()
+    extra_model = extra.get("model", "")
+    extra_effort = extra.get("model_reasoning_effort", "")
+    selected_model = model or extra_model or prefs["model"] or defaults["model"]
+    source = "override" if model or extra_model else "prefs" if prefs["model"] else "codex_default"
+    preferred_effort = prefs["reasoning_effort"]
+    if not effort and not extra_effort and preferred_effort not in _supported_efforts(known, selected_model):
+        preferred_effort = ""
+    cli_effort = effort or preferred_effort
+    return ModelSelection(
+        selected_model, extra_effort or cli_effort or defaults["reasoning_effort"], source,
+        model or ("" if extra_model else prefs["model"]), "" if extra_effort else cli_effort,
+    )
+
+
 def _now_hms() -> str:
     return datetime.datetime.now().strftime("%H:%M:%S")
 
@@ -97,6 +274,10 @@ def _subprocess_creationflags() -> int:
 
 def _build_child_env() -> dict[str, str]:
     env = os.environ.copy()
+    if env.get("CODEX_HOME", "").strip():
+        env["CODEX_HOME"] = str(_codex_home())
+    else:
+        env.pop("CODEX_HOME", None)
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
     env["NO_COLOR"] = "1"
@@ -693,6 +874,7 @@ class JobState:
     report_file: Path
     meta_file: Path
     command: list[str]
+    selection: ModelSelection
     process: subprocess.Popen[bytes]
     events_fh: Any
     stderr_fh: Any
@@ -741,6 +923,7 @@ class JobState:
             "started_at": self.started_at,
             "finished_at": self.finished_at,
             "command": self.command,
+            **self.selection.metadata(),
             "progress_file": str(self.progress_file),
             "report_file": str(self.report_file),
             "events_file": str(self.events_file),
@@ -798,6 +981,7 @@ class CodexJobManager:
         job_id: str,
         job_dir: Path,
         report_file: Path,
+        selection: ModelSelection,
         initial_session_id: str | None = None,
         sandbox_label: str = "",
     ) -> JobState:
@@ -815,6 +999,9 @@ class CodexJobManager:
             f"- **Mode**: `{mode}`",
             f"- **Started**: `{started_at}`",
             f"- **CWD**: `{cwd_path}`",
+            f"- **Model**: `{selection.model}`",
+            f"- **Reasoning effort**: `{selection.reasoning_effort}`",
+            f"- **Model source**: `{selection.model_source}`",
         ]
         if sandbox_label:
             header_lines.append(f"- **Sandbox**: `{sandbox_label}`")
@@ -879,6 +1066,7 @@ class CodexJobManager:
             report_file=report_file,
             meta_file=meta_file,
             command=cmd,
+            selection=selection,
             process=proc,
             events_fh=events_fh,
             stderr_fh=stderr_fh,
@@ -915,6 +1103,8 @@ class CodexJobManager:
         if not self.schema_path.exists():
             raise FileNotFoundError(f"report_schema.json not found at {self.schema_path}")
 
+        configs = [cfg.strip() for cfg in extra_config or [] if isinstance(cfg, str) and cfg.strip()]
+        selection = _select_job_model(model, reasoning_effort, configs)
         cwd_path = self._resolve_cwd(cwd)
         base_cmd = _resolve_base_command()
         job_id, job_dir = self._create_job_dir(cwd_path)
@@ -937,19 +1127,18 @@ class CodexJobManager:
         ]
         if approval_policy:
             cmd.extend(["-c", f'approval_policy="{approval_policy}"'])
-        if model:
-            cmd.extend(["-m", model])
-        if reasoning_effort:
-            cmd.extend(["-c", f'model_reasoning_effort="{reasoning_effort}"'])
+        if selection.cli_model:
+            cmd.extend(["-m", selection.cli_model])
+        if selection.cli_effort:
+            cmd.extend(["-c", f"model_reasoning_effort={json.dumps(selection.cli_effort)}"])
         if worktree:
             cmd.append("--worktree")
         if ephemeral:
             cmd.append("--ephemeral")
         if skip_git_repo_check or not self._is_git_repo(cwd_path):
             cmd.append("--skip-git-repo-check")
-        for cfg in extra_config or []:
-            if isinstance(cfg, str) and cfg.strip():
-                cmd.extend(["-c", cfg.strip()])
+        for cfg in configs:
+            cmd.extend(["-c", cfg])
         cmd.append("-")
 
         job = self._spawn_job(
@@ -960,11 +1149,13 @@ class CodexJobManager:
             job_id=job_id,
             job_dir=job_dir,
             report_file=report_file,
+            selection=selection,
             sandbox_label=sandbox,
         )
         return {
             "job_id": job.job_id,
             "status": job.status,
+            **selection.metadata(),
             "job_dir": str(job.job_dir),
             "progress_file": str(job.progress_file),
             "report_file": str(job.report_file),
@@ -992,6 +1183,8 @@ class CodexJobManager:
         if not self.schema_path.exists():
             raise FileNotFoundError(f"report_schema.json not found at {self.schema_path}")
 
+        configs = [cfg.strip() for cfg in extra_config or [] if isinstance(cfg, str) and cfg.strip()]
+        selection = _select_job_model(model, reasoning_effort, configs)
         cwd_path = self._resolve_cwd(cwd)
         base_cmd = _resolve_base_command()
         job_id, job_dir = self._create_job_dir(cwd_path)
@@ -1012,15 +1205,14 @@ class CodexJobManager:
         ]
         if approval_policy:
             cmd.extend(["-c", f'approval_policy="{approval_policy}"'])
-        if model:
-            cmd.extend(["-m", model])
-        if reasoning_effort:
-            cmd.extend(["-c", f'model_reasoning_effort="{reasoning_effort}"'])
+        if selection.cli_model:
+            cmd.extend(["-m", selection.cli_model])
+        if selection.cli_effort:
+            cmd.extend(["-c", f"model_reasoning_effort={json.dumps(selection.cli_effort)}"])
         if skip_git_repo_check or not self._is_git_repo(cwd_path):
             cmd.append("--skip-git-repo-check")
-        for cfg in extra_config or []:
-            if isinstance(cfg, str) and cfg.strip():
-                cmd.extend(["-c", cfg.strip()])
+        for cfg in configs:
+            cmd.extend(["-c", cfg])
         cmd.extend([sid, "-"])
 
         job = self._spawn_job(
@@ -1031,11 +1223,13 @@ class CodexJobManager:
             job_id=job_id,
             job_dir=job_dir,
             report_file=report_file,
+            selection=selection,
             initial_session_id=sid,
         )
         return {
             "job_id": job.job_id,
             "status": job.status,
+            **selection.metadata(),
             "session_id": job.session_id,
             "job_dir": str(job.job_dir),
             "progress_file": str(job.progress_file),
@@ -1537,6 +1731,25 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "required": ["job_id"],
         },
     },
+    {
+        "name": "codex_list_models",
+        "description": "Read the model catalog, Codex config defaults, orchestrator preferences and effective values.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "codex_set_defaults",
+        "description": (
+            "Update shared orchestrator preferences. Use an empty string to follow Codex config "
+            "for that field, or omit both fields to reset both."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "model": {"type": "string", "default": "", "description": "Model slug."},
+                "reasoning_effort": {"type": "string", "default": "", "description": "Supported reasoning effort."},
+            },
+        },
+    },
 ]
 
 
@@ -1620,6 +1833,10 @@ class StdioMcpServer:
         stdout_buf.flush()
 
     def _dispatch_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        if name == "codex_list_models":
+            return _model_state()[0]
+        if name == "codex_set_defaults":
+            return _save_model_prefs(args or {"model": "", "reasoning_effort": ""})
         if name == "codex_start":
             return self.manager.start_job(
                 prompt=args.get("prompt", ""),

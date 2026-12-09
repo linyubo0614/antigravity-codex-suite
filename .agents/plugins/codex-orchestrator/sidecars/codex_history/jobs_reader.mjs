@@ -1,4 +1,6 @@
-import { constants } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync,
+  unlinkSync, writeFileSync } from "node:fs";
 import { lstat, open, readdir, realpath, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -104,6 +106,330 @@ function parseObject(text) {
   }
 }
 
+const validModel = (value) => /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value);
+const standardEfforts = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+const tomlInteger = /^(?:[+-]?(?:0|[1-9](?:_?\d)*)|0x[0-9a-fA-F](?:_?[0-9a-fA-F])*|0o[0-7](?:_?[0-7])*|0b[01](?:_?[01])*)$/;
+const tomlFloat = /^[+-]?(?:inf|nan|(?:0|[1-9](?:_?\d)*)(?:\.\d(?:_?\d)*)?(?:[eE][+-]?\d(?:_?\d)*)?)$/;
+const tomlDateTime = /^(?:(\d{4})-(\d{2})-(\d{2})(?:[Tt ](?=\d)|$))?(?:(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:[Zz]|[+-](\d{2}):(\d{2}))?)?$/;
+
+function validTomlDateTime(value) {
+  const match = tomlDateTime.exec(value);
+  if (!match) return false;
+  const [, year, month, day, hour, minute, second, offsetHours, offsetMinutes] = match;
+  if (year) {
+    const date = new Date(`${year}-${month}-${day}T00:00:00Z`);
+    if (year === "0000" || date.getUTCMonth() + 1 !== Number(month) || date.getUTCDate() !== Number(day)) return false;
+  }
+  if (!hour) return Boolean(year);
+  if (!year && /[Zz+-]/.test(value)) return false;
+  return Number(hour) < 24 && Number(minute) < 60 && Number(second) < 60 &&
+    (!offsetHours || (Number(offsetHours) < 24 && Number(offsetMinutes) < 60));
+}
+
+function codexHome(env) {
+  const value = env.CODEX_HOME?.trim() || "~/.codex";
+  const directory = path.resolve(/^~(?:$|[\\/])/.test(value) ? os.homedir() + value.slice(1) : value);
+  return realpathSyncIfPresent(directory);
+}
+
+function realpathSyncIfPresent(directory) {
+  try {
+    return realpathSync(directory);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    const parent = path.dirname(directory);
+    return parent === directory ? directory : path.join(realpathSyncIfPresent(parent), path.basename(directory));
+  }
+}
+
+function readText(file, followLink = false) {
+  try {
+    if (followLink) {
+      file = realpathSync(file);
+      if (path.basename(file).toLowerCase() === "auth.json") return null;
+    }
+    const entry = lstatSync(file);
+    if (!entry.isFile() || entry.nlink !== 1) return null;
+    const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+    const fd = openSync(file, flags);
+    try {
+      const info = fstatSync(fd);
+      if (!info.isFile() || info.nlink !== 1 || info.ino !== entry.ino || info.dev !== entry.dev) return null;
+      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(fd));
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+}
+
+// Parse TOML syntax locally so the standalone sidecar only needs Node.
+function parseConfig(text) {
+  if (text === null) return null;
+  text = text.replace(/\r\n/g, "\n");
+  let position = 0;
+  const defaults = { model: "", reasoning_effort: "" };
+  const root = { kind: "table", children: new Map() };
+  let section = root;
+  const invalid = () => { throw new SyntaxError("Invalid Codex config.toml"); };
+  const take = (pattern) => {
+    pattern.lastIndex = position;
+    const match = pattern.exec(text);
+    if (!match) return null;
+    position = pattern.lastIndex;
+    return match[0];
+  };
+  const space = () => take(/[ \t]*/y);
+  const comment = () => take(/#[^\n\r\x00-\x08\x0b-\x1f\x7f]*/y);
+  function padding() {
+    do {
+      space();
+      comment();
+    } while (take(/\n/y));
+  }
+
+  function quoted(multiline) {
+    const quote = text[position];
+    const basic = quote === '"';
+    const triple = multiline && text.startsWith(quote.repeat(3), position);
+    const delimiter = quote.repeat(triple ? 3 : 1);
+    position += delimiter.length;
+    if (triple) take(/\n/y);
+    let value = "";
+    while (position < text.length) {
+      if (text.startsWith(delimiter, position)) {
+        position += delimiter.length;
+        if (triple) {
+          for (let n = 0; n < 2 && text[position] === quote; n++) value += text[position++];
+        }
+        return value;
+      }
+      const char = text[position++];
+      if (basic && char === "\\") {
+        if (triple && take(/[ \t]*\n[ \t\n]*/y)) continue;
+        const escape = take(/[btnfr"\\]|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}/y);
+        if (!escape) invalid();
+        if (escape.length === 1) {
+          value += JSON.parse('"\\' + escape + '"');
+        } else {
+          const point = Number.parseInt(escape.slice(1), 16);
+          if (point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff)) invalid();
+          value += String.fromCodePoint(point);
+        }
+      } else {
+        if ((char === "\n" && !triple) || /[\x00-\x08\x0b-\x1f\x7f]/.test(char)) invalid();
+        value += char;
+      }
+    }
+    invalid();
+  }
+
+  function keys() {
+    const names = [];
+    do {
+      space();
+      const name = ['"', "'"].includes(text[position]) ? quoted(false) : take(/[A-Za-z0-9_-]+/y);
+      if (name === null) invalid();
+      names.push(name);
+      space();
+    } while (take(/\./y));
+    return names;
+  }
+
+  function parentFor(table, names, header) {
+    for (const name of names) {
+      if (!table.children.has(name)) {
+        table.children.set(name, { kind: header ? "implicit" : "dotted", children: new Map() });
+      }
+      table = table.children.get(name);
+      if (header && table.kind === "array") table = table.latest;
+      if (!table.children) invalid();
+      if (!header && table.kind === "table") invalid();
+      if (!header && table.kind === "implicit") table.kind = "dotted";
+    }
+    return table;
+  }
+
+  function assignment(table) {
+    const names = keys();
+    const name = names.pop();
+    const parent = parentFor(table, names, false);
+    if (parent.children.has(name) || !take(/=/y)) invalid();
+    space();
+    const value = readValue();
+    parent.children.set(name, { kind: "value" });
+    if (parent === root && typeof value === "string") {
+      if (name === "model") defaults.model = value;
+      if (name === "model_reasoning_effort") defaults.reasoning_effort = value;
+    }
+  }
+
+  function readValue() {
+    if (['"', "'"].includes(text[position])) return quoted(true);
+    if (take(/\[/y)) {
+      padding();
+      while (!take(/\]/y)) {
+        readValue();
+        padding();
+        if (take(/\]/y)) break;
+        if (!take(/,/y)) invalid();
+        padding();
+      }
+      return;
+    }
+    if (take(/\{/y)) {
+      const table = { children: new Map() };
+      const start = position;
+      space();
+      if (!take(/\}/y)) {
+        do {
+          assignment(table);
+          space();
+        } while (take(/,/y));
+        if (!take(/\}/y)) invalid();
+      }
+      if (text.slice(start, position).includes("\n")) invalid();
+      return;
+    }
+    const scalar = take(/[^ \t\n,#\]}]+(?: (?=\d{2}:)[^ \t\n,#\]}]+)?/y);
+    if (!scalar || !(scalar === "true" || scalar === "false" || tomlInteger.test(scalar) ||
+      tomlFloat.test(scalar) || validTomlDateTime(scalar))) invalid();
+  }
+
+  try {
+    for (padding(); position < text.length; padding()) {
+      if (take(/\[/y)) {
+        const array = Boolean(take(/\[/y));
+        const names = keys();
+        const name = names.pop();
+        if (!(array ? take(/\]\]/y) : take(/\]/y))) invalid();
+        const parent = parentFor(root, names, true);
+        const previous = parent.children.get(name);
+        section = { kind: "table", children: previous?.kind === "implicit" ? previous.children : new Map() };
+        if (previous && previous.kind !== (array ? "array" : "implicit")) invalid();
+        parent.children.set(name, array ? { kind: "array", latest: section } : section);
+      } else {
+        assignment(section);
+      }
+      space();
+      comment();
+      if (position < text.length && !take(/\n/y)) invalid();
+    }
+    return defaults;
+  } catch (error) {
+    if (!(error instanceof SyntaxError || error instanceof RangeError)) throw error;
+    return null;
+  }
+}
+
+function modelState(env) {
+  const directory = codexHome(env);
+  const config = parseConfig(readText(path.join(directory, "config.toml"), true));
+  const catalog = parseObject(readText(path.join(directory, "models_cache.json"), true))?.models;
+  const catalogAvailable = Array.isArray(catalog) && catalog.length > 0 &&
+    catalog.every((entry) => typeof entry?.slug === "string" && validModel(entry.slug));
+  const cacheAvailable = config !== null && catalogAvailable;
+  const known = new Map();
+  const models = [];
+  if (catalogAvailable) {
+    for (const entry of catalog) {
+      const levels = entry.supported_reasoning_levels;
+      const model = {
+        slug: entry.slug,
+        display_name: str(entry.display_name) || entry.slug,
+        default_reasoning_level: str(entry.default_reasoning_level),
+        efforts: Array.isArray(levels) ? levels.map((level) => str(level?.effort)).filter(Boolean) : [],
+      };
+      known.set(model.slug, model.efforts);
+      if (cacheAvailable && entry.visibility === "list") models.push(model);
+    }
+  }
+  const file = path.join(directory, "orchestrator_prefs.json");
+  const raw = parseObject(readText(file));
+  const prefs = { model: str(raw?.model), reasoning_effort: str(raw?.reasoning_effort), updated_at: str(raw?.updated_at) };
+  const configDefaults = config ?? { model: "", reasoning_effort: "" };
+  return {
+    file, known,
+    info: {
+      models, config_defaults: configDefaults, prefs,
+      effective: {
+        model: prefs.model || configDefaults.model,
+        reasoning_effort: prefs.reasoning_effort || configDefaults.reasoning_effort,
+      },
+      cache_available: cacheAvailable,
+    },
+  };
+}
+
+export function getModelsInfo(env = process.env) {
+  return modelState(env).info;
+}
+
+export class ModelPrefsError extends Error {}
+
+function rejectPrefsLink(file) {
+  try {
+    if (lstatSync(file).isSymbolicLink()) throw new ModelPrefsError("orchestrator_prefs.json cannot be a symbolic link");
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+}
+
+export function saveModelPrefs(input, env = process.env) {
+  if (!obj(input)) throw new ModelPrefsError("Preferences must be a JSON object");
+  const { file, known, info } = modelState(env);
+  const { prefs, config_defaults: defaults } = info;
+  const model = Object.hasOwn(input, "model") ? input.model : prefs.model;
+  const hasEffort = Object.hasOwn(input, "reasoning_effort");
+  let effort = hasEffort ? input.reasoning_effort : prefs.reasoning_effort;
+  if (typeof model !== "string" || (model && !validModel(model))) {
+    throw new ModelPrefsError("Invalid model slug");
+  }
+  if (model && known.size && !known.has(model)) throw new ModelPrefsError(`Unknown model: ${model}`);
+  const efforts = known.size ? known.get(model || defaults.model) ?? [] : standardEfforts;
+  if (effort && !efforts.includes(effort) && !hasEffort && model !== prefs.model) effort = "";
+  if (hasEffort && (typeof effort !== "string" || (effort && !efforts.includes(effort)))) {
+    throw new ModelPrefsError("Unsupported reasoning_effort for the selected model");
+  }
+  const updated = { model, reasoning_effort: effort, updated_at: new Date().toISOString().replace(/\.\d+Z$/, "+00:00") };
+  rejectPrefsLink(file);
+  mkdirSync(path.dirname(file), { recursive: true });
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  const fd = openSync(temporary, "wx", 0o600);
+  try {
+    try {
+      writeFileSync(fd, JSON.stringify(updated, null, 2) + "\n", "utf8");
+    } finally {
+      closeSync(fd);
+    }
+    rejectPrefsLink(file);
+    renameSync(temporary, file);
+  } finally {
+    try {
+      unlinkSync(temporary);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+  }
+  return getModelsInfo(env);
+}
+
+function commandModel(command) {
+  let model = "";
+  let effort = "";
+  if (Array.isArray(command)) {
+    for (let i = 0; i < command.length - 1; i++) {
+      if (command[i] === "-m") model = str(command[++i]);
+      else if (command[i] === "-c") {
+        const match = /^model_reasoning_effort\s*=\s*"([^"]*)"$/.exec(str(command[++i]));
+        if (match) effort = match[1];
+      }
+    }
+  }
+  return { model, effort };
+}
+
 function parseEvents(text, collectTimeline) {
   const timeline = [];
   const itemPositions = new Map();
@@ -172,11 +498,14 @@ async function readJob(job, details = false) {
   const start = timestamp(startedAt);
   const duration = start ? Math.max(0, ((timestamp(finishedAt) || Date.now()) - start) / 1000) : null;
   const cwd = str(meta.cwd);
+  const legacy = commandModel(meta.command);
   const summary = {
     job_id: job.id,
     title: promptTitle(prompt, job.id),
     status,
     mode: meta.mode === "resume" ? "resume" : "exec",
+    model: (str(meta.model) || legacy.model) || null,
+    reasoning_effort: (str(meta.reasoning_effort) || legacy.effort) || null,
     started_at: startedAt,
     finished_at: finishedAt,
     duration_seconds: duration,

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { filterJobs, getJob, listJobs } from "./jobs_reader.mjs";
+import { filterJobs, getJob, getModelsInfo, listJobs, ModelPrefsError, saveModelPrefs } from "./jobs_reader.mjs";
 
 const self = fileURLToPath(import.meta.url);
 const directory = path.dirname(self);
@@ -23,7 +23,44 @@ const jobs = async (params) => {
   return { jobs: filterJobs(all, params ?? {}), has_running: all.some((job) => job.status === "running") };
 };
 const job = async (params) => await getJob(params?.id) ?? { error: "找不到该任务" };
-const apiRoutes = new Map([["/api/health", health], ["/api/jobs", jobs], ["/api/job", job]]);
+const apiRoutes = new Map([
+  ["/api/health", health], ["/api/jobs", jobs], ["/api/job", job], ["/api/models", () => getModelsInfo()],
+]);
+const maxPrefsBytes = 16 * 1024;
+
+function parsePrefsBody(input) {
+  const parse = (value) => {
+    if (typeof value !== "string") return value;
+    try {
+      return JSON.parse(value);
+    } catch {
+      throw new ModelPrefsError("Invalid JSON body");
+    }
+  };
+  const payload = parse(input);
+  return payload && Object.hasOwn(payload, "body") ? parse(payload.body) : payload;
+}
+
+function updatePrefs(input) {
+  try {
+    return [200, saveModelPrefs(parsePrefsBody(input))];
+  } catch (error) {
+    if (error instanceof ModelPrefsError) return [400, { error: error.message }];
+    return [500, { error: "无法保存模型偏好" }];
+  }
+}
+
+async function readPrefsBody(req) {
+  if (Number(req.headers["content-length"]) > maxPrefsBytes) return null;
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    size += chunk.length;
+    if (size > maxPrefsBytes) return null;
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, size);
+}
 
 export function isMainEntryModule(argv1 = process.argv[1]) {
   if (!argv1) return false;
@@ -65,6 +102,7 @@ async function runNative() {
     app.api(route, () => new Response(readAsset(file), { contentType: `${type}; charset=utf-8` }), "GET");
   }
   for (const [route, handler] of apiRoutes) app.api(route, handler, "GET");
+  app.api("/api/prefs", (input) => updatePrefs(input)[1], "POST");
   watchBackend();
   await app.run();
 }
@@ -86,10 +124,26 @@ export function createStandaloneServer() {
         (origin && origin !== `http://${host}`)) {
       return send(403, "text/plain", "Forbidden");
     }
-    if (req.method !== "GET") return send(405, "text/plain", "Method not allowed");
     try {
       const url = new URL(req.url, "http://127.0.0.1");
       const route = url.pathname;
+      const json = (status, payload) => send(status, "application/json", JSON.stringify(payload));
+      if (req.method === "POST" && route === "/api/prefs") {
+        const body = await readPrefsBody(req);
+        if (body === null) {
+          req.resume();
+          return json(413, { error: "Request body exceeds 16 KiB" });
+        }
+        let input;
+        try {
+          input = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(body);
+        } catch {
+          return json(400, { error: "Invalid UTF-8 body" });
+        }
+        const [status, payload] = updatePrefs(input);
+        return json(status, payload);
+      }
+      if (req.method !== "GET" || route === "/api/prefs") return send(405, "text/plain", "Method not allowed");
       if (pages.includes(route)) return send(200, "text/html", readPage(route));
       if (route === "/preload.js") return send(200, "application/javascript", "");
       if (staticRoutes.has(route)) {
@@ -98,7 +152,7 @@ export function createStandaloneServer() {
       }
       if (apiRoutes.has(route)) {
         const payload = await apiRoutes.get(route)(Object.fromEntries(url.searchParams));
-        return send(payload.error ? 404 : 200, "application/json", JSON.stringify(payload));
+        return json(payload.error ? 404 : 200, payload);
       }
       return send(404, "text/plain", "Not found");
     } catch {

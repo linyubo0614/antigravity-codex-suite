@@ -15,9 +15,12 @@ import unittest
 from pathlib import Path
 from typing import Any
 
-PLUGIN_DIR = Path(__file__).resolve().parent.parent
-SERVER_SCRIPT = PLUGIN_DIR / "server" / "codex_async_mcp.py"
-SCHEMA_FILE = PLUGIN_DIR / "server" / "report_schema.json"
+TEST_DIR = Path(__file__).resolve().parent
+STAGED = (TEST_DIR / "codex_async_mcp.py").is_file()
+PLUGIN_DIR = (TEST_DIR.parent / ".agents" / "plugins" / "codex-orchestrator") if STAGED else TEST_DIR.parent
+SERVER_DIR = TEST_DIR if STAGED else PLUGIN_DIR / "server"
+SERVER_SCRIPT = SERVER_DIR / "codex_async_mcp.py"
+SCHEMA_FILE = SERVER_DIR / "report_schema.json"
 PLUGIN_JSON = PLUGIN_DIR / "plugin.json"
 MCP_CONFIG_JSON = PLUGIN_DIR / "mcp_config.json"
 
@@ -378,8 +381,8 @@ class TestPluginManifestAndConfigs(unittest.TestCase):
         self.assertEqual(server_cfg["args"][0], "-u")
         arg_script = Path(server_cfg["args"][1])
         if not arg_script.is_absolute():
-            arg_script = (Path(__file__).resolve().parents[4] / arg_script).resolve()
-        self.assertEqual(arg_script.resolve(), SERVER_SCRIPT.resolve())
+            arg_script = (PLUGIN_DIR.parents[2] / arg_script).resolve()
+        self.assertEqual(arg_script.resolve(), (PLUGIN_DIR / "server" / SERVER_SCRIPT.name).resolve())
         self.assertIn("CODEX_EXE_PATH", server_cfg["env"])
         self.assertIn("codex", server_cfg["env"]["CODEX_EXE_PATH"].lower())
 
@@ -409,6 +412,7 @@ class TestCodexAsyncMcpServer(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.work_dir = Path(self.tmp.name) / "workspace"
         self.work_dir.mkdir(parents=True, exist_ok=True)
+        self.codex_home = Path(self.tmp.name) / "codex-home"
         self.fake_codex = Path(self.tmp.name) / "fake_codex.py"
         self.fake_codex.write_text(FAKE_CODEX_SCRIPT, encoding="utf-8", newline="\n")
 
@@ -425,6 +429,8 @@ class TestCodexAsyncMcpServer(unittest.TestCase):
             "CODEX_EXE_PATH": str(self.fake_codex),
             "CODEX_DEFAULT_CWD": str(self.work_dir),
             "CODEX_COALESCE_SECONDS": "0.3",
+            "CODEX_HOME": str(self.codex_home),
+            "CODEX_JOBS_ROOT": "",
             "FAKE_CODEX_MODE": mode,
         }
         if extra_env:
@@ -461,11 +467,140 @@ class TestCodexAsyncMcpServer(unittest.TestCase):
                         "codex_status",
                         "codex_list_jobs",
                         "codex_cancel",
+                        "codex_list_models",
+                        "codex_set_defaults",
                     },
                 )
             finally:
                 rc = client.close()
                 self.assertEqual(rc, 0)
+
+    def _write_model_catalog(self) -> None:
+        self.codex_home.mkdir(exist_ok=True)
+        config = (
+            "model = 'gpt-wide' # default\n"
+            '"model_reasoning_effort" = "medium"\n'
+            '[profiles.other]\nmodel = "ignored"\n'
+        )
+        (self.codex_home / "config.toml").write_text(config, encoding="utf-8", newline="\n")
+        models = [
+            {
+                "slug": slug, "visibility": visibility, "display_name": slug.upper(),
+                "default_reasoning_level": efforts[0],
+                "supported_reasoning_levels": [{"effort": effort} for effort in efforts],
+            }
+            for slug, visibility, efforts in (
+                ("gpt-wide", "list", ["medium", "high"]),
+                ("gpt-hidden", "hide", ["low"]),
+                ("gpt-small", "list", ["low"]),
+            )
+        ]
+        (self.codex_home / "models_cache.json").write_text(
+            json.dumps({"models": models}), encoding="utf-8", newline="\n",
+        )
+
+    def test_list_models_and_set_defaults_share_preferences_file(self) -> None:
+        self._write_model_catalog()
+        file = self.codex_home / "orchestrator_prefs.json"
+        config = self.codex_home / "config.toml"
+        original_config = config.read_bytes()
+        client = self._start_client()
+        try:
+            info, error = client.call_tool("codex_list_models", {})
+            self.assertFalse(error)
+            self.assertTrue(info["cache_available"])
+            self.assertEqual(Path(info["prefs_file"]), file.resolve())
+            self.assertEqual(info["models"], [
+                {"slug": "gpt-wide", "display_name": "GPT-WIDE", "default_reasoning_level": "medium",
+                 "efforts": ["medium", "high"]},
+                {"slug": "gpt-small", "display_name": "GPT-SMALL", "default_reasoning_level": "low",
+                 "efforts": ["low"]},
+            ])
+            self.assertEqual(info["effective"], {"model": "gpt-wide", "reasoning_effort": "medium"})
+            saved, error = client.call_tool("codex_set_defaults", {"model": "gpt-wide", "reasoning_effort": "high"})
+            self.assertFalse(error)
+            self.assertEqual(saved["effective"], {"model": "gpt-wide", "reasoning_effort": "high"})
+            self.assertRegex(saved["prefs"]["updated_at"], r"T\d{2}:\d{2}:\d{2}\+00:00$")
+            before = file.read_bytes()
+            self.assertEqual(before, (json.dumps(saved["prefs"], indent=2) + "\n").encode("utf-8"))
+            for invalid in ({"model": "../fake"}, {"model": "unknown"}, {"model": None},
+                            {"model": "gpt-small", "reasoning_effort": "high"}, {"reasoning_effort": []}):
+                with self.subTest(invalid=invalid):
+                    failed, error = client.call_tool("codex_set_defaults", invalid)
+                    self.assertTrue(error)
+                    self.assertIn("error", failed)
+                    self.assertEqual(file.read_bytes(), before)
+            switched, error = client.call_tool("codex_set_defaults", {"model": "gpt-small"})
+            self.assertFalse(error)
+            self.assertEqual(switched["prefs"]["reasoning_effort"], "")
+            self.assertEqual(switched["effective"]["reasoning_effort"], "medium")
+            reset, error = client.call_tool("codex_set_defaults", {})
+            self.assertFalse(error)
+            self.assertEqual(reset["effective"], reset["config_defaults"])
+            self.assertEqual((reset["prefs"]["model"], reset["prefs"]["reasoning_effort"]), ("", ""))
+            self.assertEqual(config.read_bytes(), original_config)
+        finally:
+            self.assertEqual(client.close(), 0)
+
+    def test_models_no_cache_and_invalid_config(self) -> None:
+        client = self._start_client()
+        try:
+            info, error = client.call_tool("codex_list_models", {})
+            self.assertFalse(error)
+            self.assertFalse(info["cache_available"])
+            self.assertEqual(info["models"], [])
+            saved, error = client.call_tool("codex_set_defaults", {"model": "custom:v1", "reasoning_effort": "ultra"})
+            self.assertFalse(error)
+            self.assertEqual(saved["effective"], {"model": "custom:v1", "reasoning_effort": "ultra"})
+            _, error = client.call_tool("codex_set_defaults", {"reasoning_effort": "unsupported"})
+            self.assertTrue(error)
+            self._write_model_catalog()
+            (self.codex_home / "config.toml").write_text("[broken\n", encoding="utf-8", newline="\n")
+            info, error = client.call_tool("codex_list_models", {})
+            self.assertFalse(error)
+            self.assertFalse(info["cache_available"])
+            self.assertEqual(info["models"], [])
+        finally:
+            self.assertEqual(client.close(), 0)
+
+    def test_start_and_resume_use_model_precedence_and_record_selection(self) -> None:
+        self._write_model_catalog()
+        client = self._start_client()
+
+        def assert_job(tool, overrides, expected, cli_model=None, cli_effort=None):
+            args = {"cwd": str(self.work_dir), "prompt": "Check model selection", **overrides}
+            if tool == "codex_resume":
+                args["session_id"] = "sess-model-selection"
+            started, error = client.call_tool(tool, args)
+            self.assertFalse(error, started)
+            expected = dict(zip(("model", "reasoning_effort", "model_source"), expected, strict=True))
+            self.assertEqual({key: started[key] for key in expected}, expected)
+            meta = json.loads((Path(started["job_dir"]) / "meta.json").read_text(encoding="utf-8"))
+            self.assertEqual({key: meta[key] for key in expected}, expected)
+            command = meta["command"]
+            self.assertEqual(command[command.index("-m") + 1] if "-m" in command else None, cli_model)
+            self.assertEqual([part for part in command if part.startswith("model_reasoning_effort=")],
+                             [f'model_reasoning_effort="{cli_effort}"'] if cli_effort else [])
+            progress = Path(started["progress_file"]).read_text(encoding="utf-8")
+            for label, value in zip(("Model", "Reasoning effort", "Model source"), expected.values(), strict=True):
+                self.assertIn(f"- **{label}**: `{value}`", progress)
+            waited, error = client.call_tool("codex_wait", {"job_id": started["job_id"], "wait_seconds": 10,
+                                                            "return_on_new_event": False})
+            self.assertFalse(error, waited)
+            self.assertEqual(waited["status"], "completed")
+
+        try:
+            assert_job("codex_start", {}, ("gpt-wide", "medium", "codex_default"))
+            _, error = client.call_tool("codex_set_defaults", {"model": "gpt-wide", "reasoning_effort": "high"})
+            self.assertFalse(error)
+            assert_job("codex_resume", {}, ("gpt-wide", "high", "prefs"), "gpt-wide", "high")
+            assert_job("codex_start", {"model": "gpt-small"}, ("gpt-small", "medium", "override"), "gpt-small")
+            assert_job("codex_resume", {"model": "gpt-small", "reasoning_effort": "low"},
+                       ("gpt-small", "low", "override"), "gpt-small", "low")
+            assert_job("codex_start", {"reasoning_effort": "medium"}, ("gpt-wide", "medium", "prefs"),
+                       "gpt-wide", "medium")
+        finally:
+            self.assertEqual(client.close(), 0)
 
     def test_chinese_utf8_prompt_fast_start_and_exec_flags(self) -> None:
         client = self._start_client(mode="normal")

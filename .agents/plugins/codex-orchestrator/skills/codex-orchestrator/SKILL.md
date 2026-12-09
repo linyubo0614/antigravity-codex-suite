@@ -66,7 +66,7 @@ description: >-
 - `sandbox`：默认 **`"workspace-write"`**（允许在工作区内读写与执行本地测试）。
 - `approval_policy`：默认 **`"never"`**（关键：覆盖用户 `~/.codex/config.toml` 默认的 `on-request`，避免非交互 `codex exec` 静默拒绝审批导致任务卡死）。
 - `worktree`：单任务保持 `False`；需要**并行派发多个互不干扰的编码任务**时设为 **`True`**，为每个任务自动隔离 Git worktree。
-- `model` / `reasoning_effort`：常规任务留空沿用默认配置；复杂架构或疑难排查可按需指定。
+- `model` / `reasoning_effort`：常规任务留空自动按「本次口令 > `~/.codex/orchestrator_prefs.json` 共享偏好 > Codex `config.toml` 默认」三级优先级生效；用户询问可用模型或要求切换默认模型时，可分别调用 `codex_list_models` 与 `codex_set_defaults`。
 - `skip_git_repo_check`：当前目录已是 Git 仓库，默认保持 `False`。
 
 **派单后立刻执行**：向用户发送 **1 句话** 确认，说明已派发任务、`job_id` 与核心目标。
