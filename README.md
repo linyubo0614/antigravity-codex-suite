@@ -10,7 +10,7 @@
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero%20%28Stdlib%20Only%29-0969da.svg)](#系统架构)
 [![Antigravity](https://img.shields.io/badge/Google%20Antigravity-MCP%20%2B%20Native%20Sidecar-f97316.svg)](#组件一览两个插件充分解耦按需可选)
 [![Codex CLI](https://img.shields.io/badge/OpenAI%20Codex-0.154%2B%20Verified-10a37f.svg)](#前置要求)
-[![Tests](https://img.shields.io/badge/Tests-54%20Passing-2ea44f.svg)](#本地开发与测试)
+[![Tests](https://img.shields.io/badge/Tests-68%20Passing-2ea44f.svg)](#本地开发与测试)
 
 [核心理念](#为什么需要这套组合11--2-的双模型互补) · [实机效果](#实机效果预览) · [Agent 一键安装](#方式一让-antigravity-agent-帮你一键安装推荐) · [命令行安装](#方式二手动命令行安装) · [日常口令](#日常使用口令速查) · [常见问题](#常见问题与排错)
 
@@ -32,6 +32,7 @@
 | **重度编码与质量** | 单靠发散型模型改多文件核心代码，偶尔漏边界、改崩单测 | **Codex（GPT）工程极度严谨**：按任务书深度施工、死磕测试闭环、严禁删改测试作弊 |
 | **过程黑盒与看懂改动** | 切窗口看满屏英文日志，或 AI 原样复读干瘪 JSON 总结 | **增量人话播报 + 读懂 Diff 讲解**：只在有新进展时播报 1–2 句，完工后读真实 `git diff` 用人话讲清原理与风险 |
 | **额度均衡利用** | 全部交给 GPT 很快撞冷却；全部交给 Gemini 复杂活不放心 | **口令优先 + 复杂任务主动问询**：常规活 Gemini 直接干，喊一声“交给 GPT”秒派单，复杂/关键活自动弹窗问你拍板 |
+| **GPT 模型与推理强度切换** | 派单只能写死默认模型，想换模型或调推理强度得手动改配置文件 | **双通道自由选模型**：在「Codex 对话」顶栏下拉框一键选模型与推理强度，或直接口令指定；动态读本地账号可用模型，**不改 `config.toml`** |
 | **多模型额度监控** | Gemini、Claude/GPT、Codex 额度散落各处，切来切去 | **三模型同屏并列**：原生 Sidecar 实时展示三组模型的每周与 5 小时剩余额度及重置倒计时 |
 
 > [!TIP]
@@ -48,13 +49,13 @@
       <img src="./docs/images/live-progress.png" alt="实时增量进度播报" />
     </td>
     <td width="50%">
-      <strong>2. Gemini 细化编译的高质量任务书实例</strong><br/>
-      <img src="./docs/images/task-brief.jpg" alt="Gemini 结构化任务书实例" />
+      <strong>2. 顶栏直选 GPT 模型/推理强度 + Gemini 高质量任务书</strong><br/>
+      <img src="./docs/images/task-brief.jpg" alt="顶栏模型选择与 Gemini 结构化任务书" />
     </td>
   </tr>
   <tr>
     <td width="50%">
-      <strong>3. 原生「Codex 对话」面板：完整回放双 AI 协作流</strong><br/>
+      <strong>3. 原生「Codex 对话」面板：Markdown 回放 + 折叠原始 JSON</strong><br/>
       <img src="./docs/images/codex-history.jpg" alt="Codex 对话回放面板" />
     </td>
     <td width="50%">
@@ -72,7 +73,7 @@
 
 | 可选插件 | 能力说明 | 挂载形态 | 依赖外部包 |
 | :--- | :--- | :--- | :---: |
-| **`codex-orchestrator`** | 异步 Stdio MCP 桥接（`codex_start` / `codex_wait` / `codex_resume` / `codex_cancel`）+ 口令路由与“反复读机”讲解规则 + 可选 **「Codex 对话」回放面板** | 全局 MCP + 全局规则 + 左侧栏/右侧辅助栏 Sidecar | 0（纯 Python / Node 标准库） |
+| **`codex-orchestrator`** | 异步 Stdio MCP 桥接（`codex_start` / `codex_wait` / `codex_resume` / `codex_cancel` / `codex_list_models` / `codex_set_defaults`）+ 口令路由与“反复读机”讲解规则 + 可选 **「Codex 对话」面板**（安全 Markdown 回放 + 顶栏模型/推理强度切换） | 全局 MCP + 全局规则 + 左侧栏/右侧辅助栏 Sidecar | 0（纯 Python / Node 标准库） |
 | **`tri-quota-monitor`** | 同屏并列展示 **Gemini**、**Claude & GPT（Antigravity 内置）**、**Codex / GPT（本机 ChatGPT 订阅）** 三组每周与 5 小时额度 | 左侧栏/右侧辅助栏原生 Sidecar（**0 MCP 工具污染**） | 0（纯 Node 标准库） |
 
 ---
@@ -180,6 +181,8 @@ python scripts/install.py --uninstall all
 | “把这个重构**交给 GPT** 写，顺便跑完单测” | Gemini 澄清边界 → 编译任务书 → 调 `codex_start` 异步派单 → 增量播报 → 读真实 Diff 四段式人话讲解 |
 | “这个核心模块**很复杂、不能出错**，帮我改一下” | Gemini 识别高复杂度，**主动弹 `ask_question`** 让你一键决定交给 Codex 还是 Gemini 直接做 |
 | “**让 GPT 帮我查一下 / 审查一下**这个仓库有没有隐患” | 自动以 `sandbox="read-only"` 派发只读任务（即使在空白非 Git 对话也能直接跑通） |
+| “**看看有哪些 GPT 模型**” / “**以后默认用 `gpt-6.2-astra` 高推理**” | 调用 `codex_list_models` / `codex_set_defaults` 查询或落盘共享默认偏好，与「Codex 对话」面板顶栏下拉框双向同步（不改动 `config.toml`） |
+| “**这次用 `gpt-6.2-sol` `ultra` 让 Codex 深度排查**” | 按 **本次口令 > 面板/共享偏好 > Codex `config.toml`** 三级优先级仅对本次任务生效，并在回放顶部标记实际模型与强度 |
 | 需要临时锁定“绝不让 Gemini 改业务代码” | 设置环境变量 `ENFORCE_ORCHESTRATOR_STRICT=1` 或在工作区根目录新建 `.codex/strict_mode.lock` 启用严格写保护 Hook |
 
 ---
@@ -189,11 +192,13 @@ python scripts/install.py --uninstall all
 ```mermaid
 flowchart LR
     U[用户] <--> G["Gemini (Antigravity)<br/>口令总控 · 任务书编译 · 人话讲解"]
-    G <-->|异步 Stdio MCP<br/>codex_start / codex_wait / codex_resume| B["codex_async_mcp.py<br/>（纯 Python 标准库）"]
+    G <-->|异步 Stdio MCP<br/>codex_start / codex_wait / codex_list_models / codex_set_defaults| B["codex_async_mcp.py<br/>（纯 Python 标准库）"]
     B -->|UTF-8 stdin + JSONL 事件流<br/>--output-schema| C["codex exec / resume<br/>（本地 OpenAI Codex CLI）"]
     C <--> R[Git 工作区]
+    B <-->|共享模型偏好| P["~/.codex/orchestrator_prefs.json"]
     B -->|events.jsonl / report.json| J["~/.codex/orchestrator_jobs/"]
-    J -.->|只读回放| H["原生 Sidecar：Codex 对话"]
+    J -.->|回放 & Markdown 渲染| H["原生 Sidecar：Codex 对话"]
+    P <-->|顶栏下拉框双向同步| H
     Q["原生 Sidecar：三模型额度"] -.->|agy usage --json| A["Antigravity CLI"]
     Q -.->|codex app-server v2 RPC<br/>account/rateLimits/read| C2["本地 Codex App Server"]
 ```
@@ -246,13 +251,13 @@ OpenAI 已在 Codex `0.154.0` 起移除这两个旧接口。本项目原生适�
 # 1. 统一安装器与便携打包测试（11 tests）
 python -m unittest discover -s scripts/tests -v
 
-# 2. 异步 MCP 桥接测试（12 tests）
+# 2. 异步 MCP 桥接与模型选择测试（15 tests）
 python -m unittest discover -s .agents/plugins/codex-orchestrator/tests -v
 
 # 3. 可选严格写保护 Hook 测试（13 tests）
 python -m unittest discover -s .agents/tests -v
 
-# 4. 「Codex 对话」Sidecar 单元测试（8 tests）
+# 4. 「Codex 对话」Sidecar 前后端测试（19 tests）
 node codex-history-ui/sidecars/codex_history/tests/test_codex_history.mjs
 
 # 5. 「三模型额度」Sidecar 单元测试（10 tests）

@@ -10,7 +10,7 @@
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero%20%28Stdlib%20Only%29-0969da.svg)](#architecture)
 [![Antigravity](https://img.shields.io/badge/Google%20Antigravity-MCP%20%2B%20Native%20Sidecar-f97316.svg)](#components-optional--decoupled)
 [![Codex CLI](https://img.shields.io/badge/OpenAI%20Codex-0.154%2B%20Verified-10a37f.svg)](#prerequisites)
-[![Tests](https://img.shields.io/badge/Tests-54%20Passing-2ea44f.svg)](#development--tests)
+[![Tests](https://img.shields.io/badge/Tests-68%20Passing-2ea44f.svg)](#development--tests)
 
 [Why 1+1 > 2](#why-this-suite-11--2-synergy) · [Screenshots](#screenshots) · [Install via Agent](#option-1-let-antigravity-install-it-for-you-recommended) · [CLI Install](#option-2-manual-cli-installation) · [Daily Prompts](#daily-workflow-cheat-sheet) · [FAQ](#faq--troubleshooting)
 
@@ -32,6 +32,7 @@ Using a single coding agent for everything forces uncomfortable trade-offs:
 | **Deep Engineering Quality** | Broad generalist models can slip on multi-file refactors or subtle test regressions | **Codex (GPT) brings engineering rigor**: disciplined refactors, deep debugging, and relentless test verification |
 | **Visibility & Explanations** | Scrolling raw terminal logs or reading parroted JSON blurbs | **Signal-only progress + diff-grounded explanations**: quiet while thinking, updates only on real milestones, explains actual `git diff` in plain language |
 | **Quota Balance** | Delegating everything burns Codex limits fast while leaving Gemini idle | **Command-first + proactive `ask_question`**: Gemini handles everyday work by default; say *"hand this to GPT"* to delegate, or let Gemini ask on complex tasks |
+| **Model & Reasoning Effort Control** | Stuck with a single default model unless you manually edit CLI config files | **Dual-channel model selector**: pick any available GPT model & reasoning effort from the `Codex 对话` topbar dropdowns or directly in chat — dynamically reads `models_cache.json` without touching `config.toml` |
 | **Tracking 3 Quota Pools** | Jumping between tools to check Gemini, Claude/GPT, and ChatGPT Codex limits | **Unified 3-model dashboard**: native Sidecar shows weekly & 5-hour remaining percentages and reset countdowns side by side |
 
 > [!TIP]
@@ -48,13 +49,13 @@ Using a single coding agent for everything forces uncomfortable trade-offs:
       <img src="./docs/images/live-progress.png" alt="Live Incremental Progress" />
     </td>
     <td width="50%">
-      <strong>2. Structured Task Brief Compiled by Gemini</strong><br/>
-      <img src="./docs/images/task-brief.jpg" alt="Gemini Structured Task Brief" />
+      <strong>2. Topbar GPT Model &amp; Effort Selector + Structured Task Brief</strong><br/>
+      <img src="./docs/images/task-brief.jpg" alt="Topbar Model Selector and Gemini Structured Task Brief" />
     </td>
   </tr>
   <tr>
     <td width="50%">
-      <strong>3. Native Codex Conversation Replay Sidecar</strong><br/>
+      <strong>3. Native Codex Conversation Replay (Safe Markdown + Collapsible JSON)</strong><br/>
       <img src="./docs/images/codex-history.jpg" alt="Codex Conversation Replay" />
     </td>
     <td width="50%">
@@ -72,7 +73,7 @@ Both plugins are **100% independent** — install everything with one command, o
 
 | Plugin | What It Provides | Mount Points | External Deps |
 | :--- | :--- | :--- | :---: |
-| **`codex-orchestrator`** | Async stdio MCP bridge (`codex_start` / `codex_wait` / `codex_resume` / `codex_cancel`) + command-first routing & anti-parrot SOP + optional **Codex Conversation Replay** Sidecar | Global MCP + Global Rules + Sidebar & Aux Pane Sidecar | 0 (Pure Python & Node stdlib) |
+| **`codex-orchestrator`** | Async stdio MCP bridge (`codex_start` / `codex_wait` / `codex_resume` / `codex_cancel` / `codex_list_models` / `codex_set_defaults`) + command-first routing & anti-parrot SOP + optional **Codex Conversation Replay** Sidecar (safe Markdown rendering + topbar model/effort switcher) | Global MCP + Global Rules + Sidebar & Aux Pane Sidecar | 0 (Pure Python & Node stdlib) |
 | **`tri-quota-monitor`** | Side-by-side weekly & 5-hour quota cards for **Gemini**, **Claude & GPT (Antigravity)**, and **Codex / GPT (ChatGPT subscription)** | Sidebar & Aux Pane Native Sidecar (**0 MCP tool bloat**) | 0 (Pure Node stdlib) |
 
 ---
@@ -180,6 +181,8 @@ python scripts/install.py --uninstall all
 | *"Hand this refactor to **GPT / Codex** and make sure tests pass"* | Gemini clarifies edge cases → compiles a structured brief → dispatches via `codex_start` → streams signal-only progress → inspects real `git diff` → explains in plain language |
 | *"This core module is **complex and critical**, help me redesign it"* | Gemini detects high complexity and **proactively calls `ask_question`** so you choose Codex vs. Gemini with one click |
 | *"Ask **GPT** to audit this repo for bugs"* | Automatically dispatches with `sandbox="read-only"` (works even in blank / non-Git chats) |
+| *"List available **GPT models**"* / *"Default to **`gpt-6.2-astra` with `high`** reasoning"* | Calls `codex_list_models` / `codex_set_defaults` and syncs with the Sidecar topbar dropdowns via `~/.codex/orchestrator_prefs.json` (never mutates `config.toml`) |
+| *"Use **`gpt-6.2-sol` at `ultra`** for this investigation"* | Resolves by **per-task override > shared prefs/UI dropdown > Codex `config.toml`** and displays the model badge on the replay card |
 | Need a temporary hard lock preventing Gemini from editing business code | Set `ENFORCE_ORCHESTRATOR_STRICT=1` or create `.codex/strict_mode.lock` in the repo root |
 
 ---
@@ -189,11 +192,13 @@ python scripts/install.py --uninstall all
 ```mermaid
 flowchart LR
     U[User] <--> G["Gemini (Antigravity)<br/>Command-First Orchestrator & Translator"]
-    G <-->|Async Stdio MCP<br/>codex_start / codex_wait / codex_resume| B["codex_async_mcp.py<br/>(Pure Python Stdlib)"]
+    G <-->|Async Stdio MCP<br/>codex_start / codex_wait / codex_list_models / codex_set_defaults| B["codex_async_mcp.py<br/>(Pure Python Stdlib)"]
     B -->|UTF-8 stdin + JSONL stream<br/>--output-schema| C["codex exec / resume<br/>(Local OpenAI Codex CLI)"]
     C <--> R[Git Workspace]
+    B <-->|Shared model prefs| P["~/.codex/orchestrator_prefs.json"]
     B -->|events.jsonl / report.json| J["~/.codex/orchestrator_jobs/"]
-    J -.->|Read-only| H["Sidecar: Codex Conversation Replay"]
+    J -.->|Safe Markdown replay| H["Sidecar: Codex Conversation Replay"]
+    P <-->|Topbar dropdown sync| H
     Q["Sidecar: Tri-Model Quota Monitor"] -.->|agy usage --json| A["Antigravity CLI"]
     Q -.->|codex app-server v2 RPC<br/>account/rateLimits/read| C2["Local Codex App Server"]
 ```
@@ -246,13 +251,13 @@ OpenAI removed `codex mcp-server` and `--full-auto` starting in Codex CLI `0.154
 # 1. Unified & orchestrator installer tests (11 tests)
 python -m unittest discover -s scripts/tests -v
 
-# 2. Async MCP bridge tests (12 tests)
+# 2. Async MCP bridge & model-selection tests (15 tests)
 python -m unittest discover -s .agents/plugins/codex-orchestrator/tests -v
 
 # 3. Optional write-guard hook tests (13 tests)
 python -m unittest discover -s .agents/tests -v
 
-# 4. Codex Conversation Replay Sidecar tests (8 tests)
+# 4. Codex Conversation Replay Sidecar tests (19 tests)
 node codex-history-ui/sidecars/codex_history/tests/test_codex_history.mjs
 
 # 5. Tri-Model Quota Monitor Sidecar tests (10 tests)
