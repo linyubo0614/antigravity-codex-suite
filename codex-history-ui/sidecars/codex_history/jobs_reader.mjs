@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync,
   unlinkSync, writeFileSync } from "node:fs";
 import { lstat, open, readdir, realpath, stat } from "node:fs/promises";
@@ -9,7 +10,9 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const allowedFiles = new Set([
   "meta.json", "prompt.txt", "events.jsonl", "progress.md", "report.json", "stderr.log",
+  "diff.patch", "diff_stat.json", "swarm.json", "board.jsonl",
 ]);
+const diffLimit = 200 * 1024;
 const eventTypes = new Set([
   "thread.started", "agent_message", "web_search", "mcp_tool_call",
   "command_execution", "file_change", "error", "turn.completed",
@@ -43,8 +46,9 @@ function configuredDirs(value) {
 
 export async function discoverJobDirs(env = process.env) {
   const override = configuredDirs(env.CODEX_HISTORY_JOB_DIRS);
-  const dirs = override.length ? override : [{ source: "全局", dir: path.join(os.homedir(), ".codex", "orchestrator_jobs") }];
+  const dirs = override.length ? override : [{ source: "全局", dir: path.join(codexHome(env), "orchestrator_jobs") }];
   if (!override.length) {
+    if (env.CODEX_JOBS_ROOT?.trim()) dirs.push({ source: "MCP", dir: path.resolve(env.CODEX_JOBS_ROOT.trim()) });
     const workspace = await findWorkspace(here) || await findWorkspace(process.cwd());
     if (workspace) dirs.push({ source: "工作区", dir: path.join(workspace, ".codex", "jobs") });
   }
@@ -61,7 +65,7 @@ async function indexJobs(env) {
     const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
     for (const entry of entries) {
       const id = entry.name;
-      if (!entry.isDirectory() || !validId(id) || index.has(id)) continue;
+      if (!entry.isDirectory() || id === "swarms" || !validId(id) || index.has(id)) continue;
       const directory = path.join(root, id);
       const resolved = await realpath(directory).catch(() => null);
       if (resolved && pathKey(resolved) === pathKey(directory)) {
@@ -72,7 +76,7 @@ async function indexJobs(env) {
   return index;
 }
 
-async function readJobFile(job, filename, tailBytes) {
+async function readJobFile(job, filename, tailBytes, headBytes) {
   if (!allowedFiles.has(filename)) return "";
   const file = path.join(job.directory, filename);
   try {
@@ -83,10 +87,11 @@ async function readJobFile(job, filename, tailBytes) {
     try {
       const info = await handle.stat();
       if (!info.isFile() || info.nlink !== 1 || info.ino !== entry.ino || info.dev !== entry.dev) return "";
-      if (!tailBytes) return await handle.readFile({ encoding: "utf8" });
-      const length = Math.min(info.size, tailBytes);
+      if (!tailBytes && !headBytes) return await handle.readFile({ encoding: "utf8" });
+      const length = Math.min(info.size, tailBytes ?? headBytes);
       const data = Buffer.alloc(length);
-      const { bytesRead } = await handle.read(data, 0, length, info.size - length);
+      const { bytesRead } = await handle.read(data, 0, length, tailBytes ? info.size - length : 0);
+      if (headBytes) return { data: data.subarray(0, bytesRead), truncated: info.size > bytesRead };
       return data.subarray(0, bytesRead).toString("utf8");
     } finally {
       await handle.close();
@@ -348,6 +353,7 @@ function modelState(env) {
   const file = path.join(directory, "orchestrator_prefs.json");
   const raw = parseObject(readText(file));
   const prefs = { model: str(raw?.model), reasoning_effort: str(raw?.reasoning_effort), updated_at: str(raw?.updated_at) };
+  if (raw) prefs.auto_downgrade = raw.auto_downgrade === true;
   const configDefaults = config ?? { model: "", reasoning_effort: "" };
   return {
     file, known,
@@ -363,7 +369,18 @@ function modelState(env) {
 }
 
 export function getModelsInfo(env = process.env) {
-  return modelState(env).info;
+  const { info } = modelState(env);
+  const snapshot = parseObject(readText(path.join(codexHome(env), "quota_snapshot.json")));
+  if (snapshot) info.prefs.auto_downgrade ??= false;
+  const percent = (value) => Number.isFinite(value) && value >= 0 && value <= 100 ? value : null;
+  const remaining5h = percent(snapshot?.five_hour_remaining_percent ?? snapshot?.remaining_5h);
+  const remainingWeek = percent(snapshot?.weekly_remaining_percent ?? snapshot?.remaining_week);
+  if ((remaining5h ?? 100) < 15 || (remainingWeek ?? 100) < 10) {
+    info.quota_advisory = {
+      remaining_5h: remaining5h, remaining_week: remainingWeek, recommended_reasoning_effort: "medium",
+    };
+  }
+  return info;
 }
 
 export class ModelPrefsError extends Error {}
@@ -393,6 +410,11 @@ export function saveModelPrefs(input, env = process.env) {
     throw new ModelPrefsError("Unsupported reasoning_effort for the selected model");
   }
   const updated = { model, reasoning_effort: effort, updated_at: new Date().toISOString().replace(/\.\d+Z$/, "+00:00") };
+  const autoDowngrade = Object.hasOwn(input, "auto_downgrade") ? input.auto_downgrade : prefs.auto_downgrade;
+  if (Object.hasOwn(input, "auto_downgrade") && typeof autoDowngrade !== "boolean") {
+    throw new ModelPrefsError("auto_downgrade must be a boolean");
+  }
+  updated.auto_downgrade = autoDowngrade ?? false;
   rejectPrefsLink(file);
   mkdirSync(path.dirname(file), { recursive: true });
   const temporary = `${file}.${randomUUID()}.tmp`;
@@ -573,4 +595,304 @@ export async function getJob(id, env = process.env) {
     ? jobs.map(({ summary }) => summary).filter((summary) => summary.session_id === sid).sort(chronological)
     : [detail.summary];
   return { ...detail, related_jobs: relatedJobs };
+}
+
+export class HistoryApiError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function jobEntry(id, env) {
+  const job = validId(id) ? (await indexJobs(env)).get(id) : null;
+  if (!job) throw new HistoryApiError(404, "找不到该任务");
+  return job;
+}
+
+async function plainDirectory(directory) {
+  const entry = await lstat(directory).catch(() => null);
+  return entry?.isDirectory() && pathKey(await realpath(directory).catch(() => "")) === pathKey(directory);
+}
+
+async function orchestratorScript(env) {
+  if (str(env.CODEX_ORCHESTRATOR_SERVER).trim()) return path.resolve(env.CODEX_ORCHESTRATOR_SERVER.trim());
+  for (let directory = here; ; directory = path.dirname(directory)) {
+    const candidates = [
+      path.join(directory, "server", "codex_async_mcp.py"),
+      path.join(directory, ".agents", "plugins", "codex-orchestrator", "server", "codex_async_mcp.py"),
+    ];
+    for (const file of candidates) {
+      if ((await stat(path.join(path.dirname(file), "swarm_board.py")).catch(() => null))?.isFile() &&
+          (await stat(file).catch(() => null))?.isFile()) return file;
+    }
+    if (directory === path.dirname(directory)) break;
+  }
+  throw new HistoryApiError(503, "找不到支持安全操作的 Codex Orchestrator 后端");
+}
+
+async function runOrchestrator(operation, input, env) {
+  const script = await orchestratorScript(env);
+  return new Promise((resolve, reject) => {
+    const detached = operation === "rework";
+    const child = spawn(env.CODEX_ORCHESTRATOR_PYTHON || "python",
+      ["-u", script, "--sidecar", operation], {
+        env, detached, windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
+      });
+    const lines = [];
+    let bytes = 0;
+    let settled = false;
+    const finish = (error, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (detached && !error) {
+        child.stdout.destroy();
+        child.unref();
+      }
+      if (error) reject(error);
+      else resolve(value);
+    };
+    const timer = detached ? setTimeout(() => {
+      child.kill();
+      finish(new HistoryApiError(504, "Codex Orchestrator 操作超时"));
+    }, 120000) : null;
+    child.on("error", (error) => finish(new HistoryApiError(503, error.message)));
+    child.on("close", () => finish(new HistoryApiError(503, "Codex Orchestrator 未返回操作结果")));
+    child.stdin.on("error", () => {}); // The close event reports early child exit.
+    child.stdout.on("data", (chunk) => {
+      const newline = chunk.indexOf(10);
+      const part = newline < 0 ? chunk : chunk.subarray(0, newline);
+      bytes += part.length;
+      if (bytes > 8 * 1024 * 1024) {
+        child.kill();
+        finish(new HistoryApiError(502, "Codex Orchestrator 返回内容过大"));
+        return;
+      }
+      lines.push(part);
+      if (newline < 0) return;
+      const result = parseObject(Buffer.concat(lines, bytes).toString("utf8"));
+      finish(result ? null : new HistoryApiError(502, "Codex Orchestrator 返回的 JSON 无效"), result);
+    });
+    child.stdin.end(JSON.stringify(input), "utf8");
+  }).then((result) => {
+    if (result.error) throw new HistoryApiError(result.status || 500, result.error);
+    return result;
+  });
+}
+
+function gitRead(cwd, args, env, limit = diffLimit) {
+  if (!cwd || !path.isAbsolute(cwd)) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const child = spawn("git", ["-c", "core.quotePath=false", ...args], {
+      cwd, env: { ...env, GIT_OPTIONAL_LOCKS: "0" }, windowsHide: true, stdio: ["ignore", "pipe", "ignore"],
+    });
+    const chunks = [];
+    let size = 0;
+    let truncated = false;
+    const timer = setTimeout(() => child.kill(), 10000);
+    child.stdout.on("data", (chunk) => {
+      const part = chunk.subarray(0, Math.max(0, limit - size));
+      size += part.length;
+      if (part.length) chunks.push(part);
+      truncated ||= part.length !== chunk.length;
+    });
+    child.on("error", () => {
+      clearTimeout(timer);
+      resolve(null);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolve(code === 0 ? { data: Buffer.concat(chunks, size), truncated } : null);
+    });
+  });
+}
+
+const diffText = (value) => value ? new TextDecoder().decode(value.data, { stream: value.truncated }) : "";
+const strings = (value) => Array.isArray(value) && value.every((item) => typeof item === "string");
+const oid = (value) => typeof value === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value);
+
+function reportChecks(meta, report) {
+  const arrayKeys = ["changed_files", "commands_run", "blockers", "questions_for_user"];
+  return {
+    exit_ok: meta.exit_code === 0,
+    report_valid: !!report && Object.keys(report).length === 7 &&
+      ["completed", "blocked", "needs_clarification"].includes(report.status) &&
+      typeof report.summary === "string" && typeof report.test_passed === "boolean" &&
+      arrayKeys.every((key) => strings(report[key])),
+    test_passed: report?.test_passed === true,
+    has_commands: strings(report?.commands_run) && report.commands_run.some((command) => command.trim()),
+  };
+}
+
+async function readDiff(job, meta, report, env, preflight) {
+  const [statsRaw, saved] = await Promise.all([
+    readJobFile(job, "diff_stat.json"), readJobFile(job, "diff.patch", undefined, diffLimit),
+  ]);
+  const snapshot = parseObject(statsRaw);
+  let base = snapshot?.base_head ?? meta.base_head;
+  let diff = saved || null;
+  let statText = str(snapshot?.diff_stat);
+  let untracked = strings(snapshot?.untracked_files) ? snapshot.untracked_files : [];
+  if (!diff) {
+    if (!oid(base)) base = diffText(await gitRead(meta.cwd, ["rev-parse", "--verify", "HEAD"], env)).trim();
+    if (oid(base)) {
+      const settings = ["diff", "--no-color", "--no-ext-diff", "--no-textconv"];
+      const [working, stats, files] = await Promise.all([
+        gitRead(meta.cwd, [...settings, base, "--"], env),
+        gitRead(meta.cwd, [...settings, "--stat", base, "--"], env),
+        gitRead(meta.cwd, ["ls-files", "--others", "--exclude-standard", "-z"], env),
+      ]);
+      diff = working;
+      statText = diffText(stats).trim();
+      untracked = diffText(files).split("\0").filter(Boolean);
+    }
+  }
+  let canRollback = false;
+  let note = str(meta.snapshot_error) ||
+    (saved ? "任务未完成或没有可回滚的差异" : "未保存任务快照，当前差异仅供查看");
+  if (preflight && saved?.data?.length && meta.status !== "running") {
+    try {
+      const check = await runOrchestrator("rollback", { directory: job.directory, dry_run: true }, env);
+      canRollback = check.can_rollback === true;
+      note = check.message;
+    } catch (error) {
+      note = error.message;
+    }
+  }
+  const display = Buffer.from(diffText(diff), "utf8");
+  const truncated = !!diff?.truncated || display.length > diffLimit;
+  return {
+    available: !!diff, base_head: oid(base) ? base : null, diff_stat: statText,
+    diff_text: diffText({ data: display.subarray(0, diffLimit), truncated }),
+    truncated, untracked_files: untracked, can_rollback: canRollback,
+    rollback_note: note, l1_checks: reportChecks(meta, report),
+  };
+}
+
+export async function getDiff(id, env = process.env) {
+  const job = await jobEntry(id, env);
+  const [meta, report] = await Promise.all([readJobFile(job, "meta.json"), readJobFile(job, "report.json")]);
+  return readDiff(job, parseObject(meta) ?? {}, parseObject(report), env, true);
+}
+
+function mutationOptions(input) {
+  if (!obj(input)) throw new HistoryApiError(400, "请求体必须是 JSON 对象");
+  const { dry_run: dryRun = true, confirm = false } = input;
+  if (typeof dryRun !== "boolean" || typeof confirm !== "boolean") {
+    throw new HistoryApiError(400, "dry_run 与 confirm 必须为布尔值");
+  }
+  if (!dryRun && !confirm) throw new HistoryApiError(400, "执行操作需要 confirm: true");
+  return dryRun;
+}
+
+export async function rollback(input, env = process.env) {
+  const dryRun = mutationOptions(input);
+  const job = await jobEntry(input.job_id, env);
+  return runOrchestrator("rollback", { directory: job.directory, dry_run: dryRun }, env);
+}
+
+export async function rework(input, env = process.env) {
+  if (!obj(input) || !str(input.note).trim()) throw new HistoryApiError(400, "返工批注不能为空");
+  const job = await jobEntry(input.job_id, env);
+  const meta = parseObject(await readJobFile(job, "meta.json"));
+  if (!str(meta?.session_id).trim()) throw new HistoryApiError(400, "该任务缺少 session_id");
+  return runOrchestrator("rework", { directory: job.directory, note: input.note.trim() }, env);
+}
+
+export async function getPrSummary(id, env = process.env) {
+  const job = await jobEntry(id, env);
+  const [{ summary, meta, report }, stats] = await Promise.all([
+    readJob(job, true), readJobFile(job, "diff_stat.json"),
+  ]);
+  const diff = await readDiff(job, meta, report, env, false);
+  const lines = (items) => strings(items) && items.length ? items.map((item) => `- ${item}`).join("\n") : "无";
+  const snapshotFiles = parseObject(stats)?.files;
+  const changedFiles = strings(report?.changed_files) ? report.changed_files :
+    Array.isArray(snapshotFiles) ? snapshotFiles.map((entry) => str(entry?.path)).filter(Boolean) : [];
+  return { markdown: [
+    `# ${summary.title}`, str(report?.summary) || "任务没有结构化摘要。",
+    `模型 / 推理强度：${summary.model || "未知"} / ${summary.reasoning_effort || "未知"}`,
+    `## 改动文件\n\n${lines(changedFiles)}`,
+    `## 已执行的验收命令\n\n${lines(report?.commands_run)}`,
+    `## Diff 概览\n\n${diff.diff_stat ? diff.diff_stat.split("\n").map((line) => `    ${line}`).join("\n") : "无统计"}`,
+  ].join("\n\n") + "\n" };
+}
+
+async function swarmEntries(env, id) {
+  const swarms = new Map();
+  for (const { dir } of await discoverJobDirs(env)) {
+    const jobsRoot = await realpath(dir).catch(() => null);
+    if (!jobsRoot) continue;
+    const root = path.join(jobsRoot, "swarms");
+    if (!await plainDirectory(root)) continue;
+    const entries = id ? [id] : await readdir(root).catch(() => []);
+    for (const name of entries) {
+      if (!validId(name) || swarms.has(name)) continue;
+      const directory = path.join(root, name);
+      if (!await plainDirectory(directory)) continue;
+      const state = parseObject(await readJobFile({ directory }, "swarm.json"));
+      if (state?.swarm_id === name && Array.isArray(state.workers)) swarms.set(name, { directory, jobsRoot, state });
+    }
+  }
+  return swarms;
+}
+
+async function swarmEntry(id, env) {
+  const swarm = validId(id) ? (await swarmEntries(env, id)).get(id) : null;
+  if (!swarm) throw new HistoryApiError(404, "找不到该 Swarm");
+  return swarm;
+}
+
+async function swarmWorkers(swarm, details) {
+  return Promise.all(swarm.state.workers.filter(obj).map(async (worker) => {
+    if (!validId(worker.job_id)) return worker;
+    const directory = path.join(swarm.jobsRoot, worker.job_id);
+    if (!await plainDirectory(directory)) return worker;
+    const entry = { directory, id: worker.job_id, source: "Swarm" };
+    if (!details) {
+      const meta = parseObject(await readJobFile(entry, "meta.json"));
+      return { ...worker, status: str(meta?.status) || worker.status };
+    }
+    const [{ summary }, stats] = await Promise.all([
+      readJob(entry), readJobFile(entry, "diff_stat.json"),
+    ]);
+    const diff = parseObject(stats);
+    return {
+      ...worker, ...summary, diff_stat: str(diff?.diff_stat), diff_files: diff?.files ?? [],
+      model: summary.model ?? worker.model, reasoning_effort: summary.reasoning_effort ?? worker.reasoning_effort,
+    };
+  }));
+}
+
+export async function listSwarms(env = process.env) {
+  const swarms = await swarmEntries(env);
+  const summaries = await Promise.all([...swarms.values()].map(async (swarm) => {
+    const workers = await swarmWorkers(swarm, false);
+    const { swarm_id, goal, cwd, base_head, created_at } = swarm.state;
+    return { swarm_id, goal, cwd, base_head, created_at, worker_count: workers.length,
+      running_workers: workers.filter((worker) => worker.status === "running").length };
+  }));
+  return summaries.sort((a, b) => timestamp(b.created_at) - timestamp(a.created_at));
+}
+
+export async function getSwarm(id, env = process.env) {
+  const swarm = await swarmEntry(id, env);
+  const board = path.join(swarm.directory, "board");
+  const input = await plainDirectory(board) ? await readJobFile({ directory: board }, "board.jsonl") : "";
+  return { ...swarm.state, workers: await swarmWorkers(swarm, true),
+    board_messages: input.split("\n").map(parseObject).filter(Boolean) };
+}
+
+export async function postSwarm(input, env = process.env) {
+  if (!obj(input) || !str(input.text).trim()) throw new HistoryApiError(400, "留言不能为空");
+  const swarm = await swarmEntry(input.swarm_id, env);
+  const { text, to = "all", kind = "update" } = input;
+  return runOrchestrator("swarm-post", { directory: swarm.directory, text, to, kind }, env);
+}
+
+export async function mergeSwarm(input, env = process.env) {
+  const dryRun = mutationOptions(input);
+  const swarm = await swarmEntry(input.swarm_id, env);
+  return runOrchestrator("swarm-merge", { directory: swarm.directory, dry_run: dryRun, workers: input.workers }, env);
 }

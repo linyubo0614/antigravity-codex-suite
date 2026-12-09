@@ -8,8 +8,12 @@
   const status = byId("status");
   const refresh = byId("refresh");
   const notice = byId("notice");
+  const quotaBanner = byId("quota-banner");
   const modelSelect = byId("model-select");
   const effortSelect = byId("effort-select");
+  const autoDowngradeInput = byId("auto-downgrade");
+  const swarmCountEl = byId("swarm-count");
+  const filtersEl = document.querySelector?.(".filters") || null;
   const params = new URLSearchParams(location.search);
   document.body.dataset.screen = "list";
 
@@ -49,6 +53,9 @@
   ]);
   const fallbackEfforts = ["low", "medium", "high", "xhigh", "max", "ultra"];
   const effortLabel = (value) => effortLabels.get(value) ?? value;
+  const boardKindLabels = new Map([
+    ["update", "进展"], ["contract", "契约"], ["question", "提问"], ["handoff", "交接"], ["blocker", "阻塞"],
+  ]);
   const labels = new Map([
     ["thread.started", "会话开始"], ["agent_message", "Codex"],
     ["command_execution", "命令"], ["file_change", "文件改动"],
@@ -220,13 +227,23 @@
   }
 
   let jobs = [];
+  let swarms = [];
   let current = null;
+  let currentSwarm = null;
+  let viewMode = "jobs";
+  let selectedSwarm = null;
+  let diffCache = new Map();
+  let rollbackPreview = null;
+  let reworkOpen = false;
+  let swarmMergePreview = null;
+  let swarmMergeConfirm = false;
   let modelsInfo = null;
   let selected = params.get("id");
   let hasRunning = false;
   let showTools = false;
   let listVersion = 0;
   let detailVersion = 0;
+  let swarmVersion = 0;
   let modelsVersion = 0;
   let prefsSaving = false;
   let pollInFlight = false;
@@ -330,6 +347,24 @@
     const hasChoices = models.length > 0 || Boolean(prefs.model);
     modelSelect.disabled = prefsSaving || !hasChoices;
     effortSelect.disabled = prefsSaving || (!efforts.length && !prefs.reasoning_effort);
+    if (autoDowngradeInput) {
+      autoDowngradeInput.checked = prefs.auto_downgrade === true;
+      autoDowngradeInput.disabled = prefsSaving;
+    }
+    if (quotaBanner) {
+      const adv = modelsInfo.quota_advisory;
+      if (adv) {
+        const parts = [];
+        if (adv.remaining_5h != null) parts.push(`5 小时余量 ${Math.round(adv.remaining_5h)}%`);
+        if (adv.remaining_week != null) parts.push(`周余量 ${Math.round(adv.remaining_week)}%`);
+        const autoNote = prefs.auto_downgrade ? "已开启低额自动降级（后续任务自动降至 medium）" : "建议勾选右上角「低额降级」或切换轻量模型";
+        quotaBanner.textContent = `Codex 额度偏低（${parts.join(" · ") || "触发预警"}）：${autoNote}。`;
+        quotaBanner.hidden = false;
+      } else {
+        quotaBanner.textContent = "";
+        quotaBanner.hidden = true;
+      }
+    }
     modelSelect.title = hasChoices
       ? "派发新任务时默认使用的 Codex 模型（仅作用于编排器，不改 config.toml）"
       : "未发现本地模型缓存（~/.codex/models_cache.json），沿用 Codex 默认";
@@ -365,7 +400,9 @@
         const eff = data.effective || {};
         const modelDisplay = findModelEntry(eff.model)?.display_name || eff.model || "Codex 默认";
         const tag = formatModelTag(modelDisplay, eff.reasoning_effort);
-        if (!prefs.model && !prefs.reasoning_effort) {
+        if (Object.hasOwn(patch, "auto_downgrade")) {
+          setNotice(prefs.auto_downgrade ? "已开启低额度自动降级推理强度。" : "已关闭低额度自动降级。", 3000);
+        } else if (!prefs.model && !prefs.reasoning_effort) {
           setNotice(`已恢复跟随 Codex 默认配置${tag ? `（${tag}）` : ""}。`, 3000);
         } else {
           setNotice(`默认派单模型已设为 ${tag || modelDisplay}（后续新任务生效）。`, 3000);
@@ -380,6 +417,16 @@
   }
 
   function renderList() {
+    if (filtersEl) filtersEl.hidden = viewMode !== "jobs";
+    if (viewMode === "swarms") {
+      const html = swarms.map((sw) => `
+        <button class="job" type="button" data-swarm="${esc(sw.swarm_id)}"${sw.swarm_id === selectedSwarm ? ' aria-current="true"' : ""}>
+          <span class="job-heading"><strong>${esc(sw.goal || sw.swarm_id)}</strong>${badge(sw.running_workers > 0 ? "running" : "completed")}</span>
+          <span class="job-meta">${esc(String(sw.worker_count))} 位 Worker${sw.running_workers > 0 ? ` · ${sw.running_workers} 运行中` : ""} · ${esc(time(sw.created_at))}</span>
+        </button>`).join("") || '<p class="empty">暂无 Swarm 团队记录。让 Gemini 用 codex_swarm_create 派发多 Worker 协作后会显示在这里。</p>';
+      replaceList(html);
+      return;
+    }
     const html = jobs.map((job) => `
       <button class="job" type="button" data-job="${esc(job.job_id)}"${job.job_id === selected ? ' aria-current="true"' : ""}>
         <span class="job-heading"><strong>${esc(job.title)}</strong>${badge(job.status)}</span>
@@ -444,6 +491,76 @@
     </div>`;
   }
 
+  function renderDiffLines(diffText) {
+    if (!diffText || !diffText.trim()) return '<p class="muted">当前任务无代码文本差异。</p>';
+    const rows = diffText.split(/\r?\n/).map((line) => {
+      let cls = "diff-ctx";
+      if (line.startsWith("diff --git") || line.startsWith("+++") || line.startsWith("---")) cls = "diff-file";
+      else if (line.startsWith("@@")) cls = "diff-hunk";
+      else if (line.startsWith("+")) cls = "diff-add";
+      else if (line.startsWith("-")) cls = "diff-del";
+      return `<div class="${cls}">${esc(line)}</div>`;
+    }).join("");
+    return `<div class="diff-viewer">${rows}</div>`;
+  }
+
+  function workbenchPanel(data) {
+    const jobId = data.summary.job_id;
+    const diff = diffCache.get(jobId);
+    const hasSession = Boolean(data.summary.session_id);
+    const checks = diff?.l1_checks;
+    const checkItems = checks ? [
+      ["退出码 0", checks.exit_ok],
+      ["报告结构合法", checks.report_valid],
+      ["验收测试通过", checks.test_passed],
+      ["已执行验证命令", checks.has_commands],
+    ].map(([lbl, ok]) => `<span class="l1-pill" data-ok="${ok ? "1" : "0"}">${ok ? "✓" : "·"} ${esc(lbl)}</span>`).join("") : "";
+
+    const preview = rollbackPreview && rollbackPreview.job_id === jobId ? rollbackPreview : null;
+    const rollbackBox = preview ? `
+      <div class="workbench-box${preview.can_rollback ? "" : " is-warn"}">
+        <div class="workbench-box-title">${preview.can_rollback ? "安全回滚预检通过（执行前将自动备份当前未提交补丁）" : "严格安全模式已拦截回滚"}</div>
+        <p class="muted">${esc(preview.message || "")}</p>
+        ${Array.isArray(preview.conflicts) && preview.conflicts.length
+          ? `<ul class="conflict-list">${preview.conflicts.map((c) => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}
+        <div class="workbench-box-actions">
+          ${preview.can_rollback ? `<button type="button" class="btn-danger" data-action="rollback-confirm">确认安全回滚</button>` : ""}
+          <button type="button" data-action="rollback-cancel">关闭</button>
+        </div>
+      </div>` : "";
+
+    const reworkBox = reworkOpen ? `
+      <div class="workbench-box">
+        <div class="workbench-box-title">批注打回返工（续跑同一 Codex 会话）</div>
+        <textarea id="rework-note" class="rework-input" rows="3" placeholder="写明需要修改的具体位置、问题和重验要求…"></textarea>
+        <div class="workbench-box-actions">
+          <button type="button" class="btn-primary" data-action="rework-submit">发送返工指令</button>
+          <button type="button" data-action="rework-cancel">取消</button>
+        </div>
+      </div>` : "";
+
+    const diffBody = diff ? `
+      <div class="diff-section">
+        ${checkItems ? `<div class="l1-checks">${checkItems}</div>` : ""}
+        ${diff.diff_stat ? `<pre class="diff-stat">${esc(diff.diff_stat)}</pre>` : ""}
+        ${renderDiffLines(diff.diff_text)}
+        ${diff.truncated ? '<p class="muted">Diff 超过 200 KB 已截断显示。</p>' : ""}
+      </div>` : "";
+
+    return `
+      <div class="workbench">
+        <div class="workbench-actions">
+          <button type="button" data-action="toggle-diff">${diff ? "刷新 Diff" : "查看 Diff 与验收"}</button>
+          <button type="button" data-action="copy-pr">复制 PR 描述</button>
+          ${hasSession ? `<button type="button" data-action="toggle-rework">批注打回返工</button>` : ""}
+          <button type="button" data-action="rollback-preview">一键安全回滚</button>
+        </div>
+        ${rollbackBox}
+        ${reworkBox}
+        ${diffBody}
+      </div>`;
+  }
+
   function reportBubble(data, report) {
     const raw = data.report_raw || (report && JSON.stringify(report, null, 2));
     const rawDisclosure = raw ? disclosure("report-raw", "查看原始 JSON", pre(raw)) : "";
@@ -454,6 +571,7 @@
       ].filter(([, , value]) => value).map(([key, label, value]) => disclosure(key, label, pre(value)));
       return `<article class="bubble codex report"><header><h3>Codex 最终交付</h3></header>
         <p class="muted">${data.report_raw ? "结构化报告暂不可读。" : "暂无最终报告。"}</p>
+        ${workbenchPanel(data)}
         ${activity.join("")}${rawDisclosure}</article>`;
     }
     const testResult = report.test_passed ? "已通过" : "未通过或未运行";
@@ -466,11 +584,113 @@
         return `<div><dt>${label}</dt><dd>${items.length
           ? `<ul>${items.map((item) => `<li>${esc(item)}</li>`).join("")}</ul>` : "—"}</dd></div>`;
       }).join("")}</dl>
+      ${workbenchPanel(data)}
       ${rawDisclosure}
     </article>`;
   }
 
+  function renderSwarmDetail() {
+    if (!currentSwarm) {
+      detail.innerHTML = '<p class="empty">选择左侧 Swarm 团队查看多 Worker 协作泳道与实时共享留言板。</p>';
+      return;
+    }
+    const sw = currentSwarm;
+    const workers = Array.isArray(sw.workers) ? sw.workers : [];
+    const messages = Array.isArray(sw.board_messages) ? sw.board_messages : [];
+    const mp = swarmMergePreview && swarmMergePreview.swarm_id === sw.swarm_id ? swarmMergePreview : null;
+    const canMergeAll = Boolean(mp && mp.ok !== false && mp.can_merge !== false &&
+      (!Array.isArray(mp.branches) || mp.branches.every((b) => b.can_merge !== false)));
+
+    const mergeBox = mp ? `
+      <div class="workbench-box${canMergeAll ? "" : " is-warn"}">
+        <div class="workbench-box-title">${canMergeAll ? "Swarm 累计冲突预检通过" : "检测到分支冲突或无法合并"}</div>
+        ${mp.message ? `<p class="muted">${esc(mp.message)}</p>` : ""}
+        ${Array.isArray(mp.branches) ? `<ul class="merge-list">${mp.branches.map((b) => `
+          <li><strong>${esc(b.worker || b.branch)}</strong>（<code>${esc(b.branch || "")}</code>）· ${b.can_merge === false ? "冲突" : b.has_commits === false ? "无新提交" : "可安全合并"}
+            ${Array.isArray(b.conflicts) && b.conflicts.length ? ` — ${esc(b.conflicts.join(", "))}` : ""}</li>`).join("")}</ul>` : ""}
+        <div class="workbench-box-actions">
+          ${canMergeAll && !swarmMergeConfirm ? `<button type="button" class="btn-primary" data-action="swarm-merge-arm">合并到主分支</button>` : ""}
+          ${canMergeAll && swarmMergeConfirm ? `<button type="button" class="btn-danger" data-action="swarm-merge-confirm">二次确认：执行安全合并</button>` : ""}
+          <button type="button" data-action="swarm-merge-close">关闭</button>
+        </div>
+      </div>` : "";
+
+    const lanes = workers.map((w) => {
+      const mTag = formatModelTag(w.model, w.reasoning_effort);
+      const tok = w.token_usage ? (w.token_usage.input_tokens || 0) + (w.token_usage.output_tokens || 0) : 0;
+      return `
+        <article class="swarm-lane">
+          <header>
+            <div><strong>@${esc(w.name || "worker")}</strong> <span class="muted">${esc(w.role || "")}</span></div>
+            ${badge(w.status)}
+          </header>
+          <div class="lane-meta">
+            ${w.branch ? `<span>分支 <code>${esc(w.branch)}</code></span>` : "<span>只读模式</span>"}
+            ${mTag ? `<span>模型 ${esc(mTag)}</span>` : ""}
+            ${w.duration_seconds != null ? `<span>耗时 ${esc(duration(w.duration_seconds))}</span>` : ""}
+            ${tok > 0 ? `<span>Token ${esc(number.format(tok))}</span>` : ""}
+          </div>
+          ${w.diff_stat ? `<pre class="diff-stat">${esc(w.diff_stat)}</pre>` : ""}
+          ${w.job_id ? `<button type="button" class="lane-open" data-open-job="${esc(w.job_id)}">查看该 Worker 对话</button>` : ""}
+        </article>`;
+    }).join("");
+
+    const boardHtml = messages.map((m) => `
+      <div class="board-msg" data-kind="${esc(m.kind || "update")}">
+        <div class="board-msg-head">
+          <span class="board-seq">#${esc(String(m.seq ?? ""))}</span>
+          <strong>${esc(m.from || "coordinator")}</strong> → <span class="board-to">@${esc(m.to || "all")}</span>
+          <span class="badge">${esc(boardKindLabels.get(m.kind) ?? m.kind ?? "消息")}</span>
+          <span class="muted">${esc(time(m.timestamp))}</span>
+        </div>
+        ${markdown(m.text || "")}
+      </div>`).join("") || '<p class="empty">共享留言板暂无消息。</p>';
+
+    const targetOptions = ['<option value="all">@all（全体成员）</option>']
+      .concat(workers.map((w) => `<option value="${esc(w.name)}">@${esc(w.name)}</option>`)).join("");
+
+    detail.innerHTML = `
+      <header class="session">
+        <div class="session-title"><h2>${esc(sw.goal || sw.swarm_id)}</h2>${badge(workers.some((w) => w.status === "running") ? "running" : "completed")}</div>
+        <div class="meta">
+          <span>Swarm · ${esc(sw.swarm_id)}</span>
+          <span>${esc(String(workers.length))} 位 Worker</span>
+          <span>${esc(time(sw.created_at))}</span>
+        </div>
+        <div class="cwd">${esc(sw.cwd || "")}</div>
+        <div class="workbench-actions" style="margin-top:.65rem">
+          <button type="button" data-action="swarm-preflight">分支冲突预检与合并</button>
+        </div>
+        ${mergeBox}
+      </header>
+      <div class="conversation">
+        <section>
+          <h3 class="section-heading">Worker 并行泳道</h3>
+          <div class="swarm-lanes">${lanes}</div>
+        </section>
+        <section class="swarm-board-section">
+          <h3 class="section-heading">团队共享留言板（Codex 实时互通）</h3>
+          <div class="swarm-board">${boardHtml}</div>
+          <div class="board-composer">
+            <select id="board-to" aria-label="接收成员">${targetOptions}</select>
+            <select id="board-kind" aria-label="消息类型">
+              <option value="update">进展</option>
+              <option value="contract">契约</option>
+              <option value="handoff">交接</option>
+              <option value="question">提问</option>
+            </select>
+            <input id="board-text" type="text" placeholder="向 Swarm 留言板发送协调指令或接口约定…">
+            <button type="button" class="btn-primary" data-action="swarm-post">发送</button>
+          </div>
+        </section>
+      </div>`;
+  }
+
   function renderDetail(keepState = true) {
+    if (viewMode === "swarms") {
+      renderSwarmDetail();
+      return;
+    }
     if (!current) {
       detail.innerHTML = '<p class="empty">选择任务查看对话。</p>';
       return;
@@ -591,33 +811,72 @@
     }
   }
 
+  async function loadSwarms(silent = false) {
+    try {
+      const payload = await request("/api/swarms", null, silent);
+      swarms = Array.isArray(payload?.swarms) ? payload.swarms : [];
+      if (swarmCountEl) {
+        swarmCountEl.textContent = String(swarms.length);
+        swarmCountEl.hidden = swarms.length === 0;
+      }
+      if (!selectedSwarm && swarms.length) selectedSwarm = swarms[0].swarm_id;
+      if (viewMode === "swarms") {
+        renderList();
+        if (selectedSwarm) await loadSwarmDetail(selectedSwarm, silent);
+        else renderSwarmDetail();
+      }
+    } catch {
+      // Optional swarm list fails silently.
+    }
+  }
+
+  async function loadSwarmDetail(id, silent = false) {
+    const version = ++swarmVersion;
+    try {
+      const data = await request("/api/swarm", { id }, silent);
+      if (version !== swarmVersion || id !== selectedSwarm) return;
+      currentSwarm = data;
+      if (viewMode === "swarms") renderSwarmDetail();
+    } catch (error) {
+      if (version === swarmVersion && !silent) setNotice(error.message);
+    }
+  }
+
+  function setViewMode(mode) {
+    viewMode = mode === "swarms" ? "swarms" : "jobs";
+    for (const btn of document.querySelectorAll?.(".mode-tab") || []) {
+      btn.setAttribute("aria-selected", String(btn.dataset.mode === viewMode));
+    }
+    renderList();
+    if (viewMode === "swarms") {
+      if (selectedSwarm) void loadSwarmDetail(selectedSwarm);
+      else renderSwarmDetail();
+    } else {
+      renderDetail(false);
+    }
+  }
+
   function selectJob(id) {
     selected = id;
+    rollbackPreview = null;
+    reworkOpen = false;
     if (current?.summary.job_id !== id) {
       current = null;
       detail.innerHTML = '<p class="empty">正在读取对话…</p>';
     }
-    renderList();
+    if (viewMode !== "jobs") setViewMode("jobs");
+    else renderList();
     screen("detail");
     setNotice();
     void loadDetail(id);
   }
 
-  list.addEventListener("click", (event) => {
-    const button = event.target.closest("[data-job]");
-    if (button) selectJob(button.dataset.job);
-  });
-  detail.addEventListener("click", async (event) => {
-    const round = event.target.closest("[data-round]");
-    if (round) selectJob(round.dataset.round);
-    const copy = event.target.closest("[data-action=copy]");
-    if (!copy || !current) return;
-    const prompt = current.prompt;
+  async function copyText(text, okMessage) {
     try {
-      await navigator.clipboard.writeText(prompt);
+      await navigator.clipboard.writeText(text);
     } catch {
       const field = document.createElement("textarea");
-      field.value = prompt;
+      field.value = text;
       field.className = "clipboard";
       document.body.append(field);
       field.select();
@@ -628,14 +887,204 @@
         // Clipboard permissions vary between the host and standalone browser.
       } finally {
         field.remove();
-        copy.focus();
       }
       if (!copied) {
-        setNotice("复制失败。可展开任务书并选中文字复制。");
+        setNotice("复制失败，请手动选中复制。");
         return;
       }
     }
-    setNotice("任务书已复制。");
+    setNotice(okMessage, 3000);
+  }
+
+  list.addEventListener("click", (event) => {
+    const swBtn = event.target.closest("[data-swarm]");
+    if (swBtn) {
+      selectedSwarm = swBtn.dataset.swarm;
+      swarmMergePreview = null;
+      swarmMergeConfirm = false;
+      renderList();
+      screen("detail");
+      void loadSwarmDetail(selectedSwarm);
+      return;
+    }
+    const button = event.target.closest("[data-job]");
+    if (button) selectJob(button.dataset.job);
+  });
+  detail.addEventListener("click", async (event) => {
+    const openJob = event.target.closest("[data-open-job]");
+    if (openJob) {
+      selectJob(openJob.dataset.openJob);
+      return;
+    }
+    const round = event.target.closest("[data-round]");
+    if (round) {
+      selectJob(round.dataset.round);
+      return;
+    }
+    const actionBtn = event.target.closest("[data-action]");
+    if (!actionBtn) return;
+    const action = actionBtn.dataset.action;
+
+    if (action === "copy" && current) {
+      await copyText(current.prompt, "任务书已复制。");
+      return;
+    }
+    if (action === "toggle-diff" && current) {
+      const jobId = current.summary.job_id;
+      try {
+        const diff = await request("/api/diff", { id: jobId });
+        diffCache.set(jobId, diff);
+        renderDetail(true);
+      } catch (error) {
+        setNotice(`读取 Diff 失败：${error.message}`);
+      }
+      return;
+    }
+    if (action === "copy-pr" && current) {
+      try {
+        const res = await request("/api/pr-summary", { id: current.summary.job_id });
+        await copyText(res.markdown || "", "PR 描述已复制到剪贴板。");
+      } catch (error) {
+        setNotice(`生成 PR 描述失败：${error.message}`);
+      }
+      return;
+    }
+    if (action === "rollback-preview" && current) {
+      const jobId = current.summary.job_id;
+      try {
+        const res = await request("/api/rollback", null, false, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ job_id: jobId, dry_run: true }),
+        });
+        rollbackPreview = { ...res, job_id: jobId };
+        renderDetail(true);
+      } catch (error) {
+        rollbackPreview = { job_id: jobId, can_rollback: false, message: error.message };
+        renderDetail(true);
+      }
+      return;
+    }
+    if (action === "rollback-cancel") {
+      rollbackPreview = null;
+      renderDetail(true);
+      return;
+    }
+    if (action === "rollback-confirm" && current) {
+      const jobId = current.summary.job_id;
+      try {
+        const res = await request("/api/rollback", null, false, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ job_id: jobId, dry_run: false, confirm: true }),
+        });
+        rollbackPreview = null;
+        diffCache.delete(jobId);
+        setNotice(res.message || "已安全回滚本次任务改动（已自动保存回滚前补丁备份）。", 4500);
+        renderDetail(true);
+      } catch (error) {
+        rollbackPreview = { job_id: jobId, can_rollback: false, message: error.message };
+        renderDetail(true);
+      }
+      return;
+    }
+    if (action === "toggle-rework") {
+      reworkOpen = !reworkOpen;
+      renderDetail(true);
+      return;
+    }
+    if (action === "rework-cancel") {
+      reworkOpen = false;
+      renderDetail(true);
+      return;
+    }
+    if (action === "rework-submit" && current) {
+      const note = byId("rework-note")?.value?.trim() || "";
+      if (!note) {
+        setNotice("请先填写返工批注。");
+        return;
+      }
+      try {
+        const res = await request("/api/rework", null, false, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ job_id: current.summary.job_id, note }),
+        });
+        reworkOpen = false;
+        setNotice(`已派发返工任务（${res.job_id || "新轮次"}）。`, 4000);
+        await loadList();
+        if (res.job_id) selectJob(res.job_id);
+      } catch (error) {
+        setNotice(`派发返工失败：${error.message}`);
+      }
+      return;
+    }
+    if (action === "swarm-preflight" && currentSwarm) {
+      const sid = currentSwarm.swarm_id;
+      try {
+        const res = await request("/api/swarm/merge", null, false, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ swarm_id: sid, dry_run: true }),
+        });
+        swarmMergePreview = { ...res, swarm_id: sid };
+        swarmMergeConfirm = false;
+        renderSwarmDetail();
+      } catch (error) {
+        swarmMergePreview = { swarm_id: sid, can_merge: false, message: error.message };
+        renderSwarmDetail();
+      }
+      return;
+    }
+    if (action === "swarm-merge-arm") {
+      swarmMergeConfirm = true;
+      renderSwarmDetail();
+      return;
+    }
+    if (action === "swarm-merge-close") {
+      swarmMergePreview = null;
+      swarmMergeConfirm = false;
+      renderSwarmDetail();
+      return;
+    }
+    if (action === "swarm-merge-confirm" && currentSwarm) {
+      const sid = currentSwarm.swarm_id;
+      try {
+        const res = await request("/api/swarm/merge", null, false, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ swarm_id: sid, dry_run: false, confirm: true }),
+        });
+        swarmMergePreview = null;
+        swarmMergeConfirm = false;
+        setNotice(res.message || "Swarm 分支已安全合并到主分支。", 4500);
+        await loadSwarmDetail(sid);
+      } catch (error) {
+        swarmMergePreview = { swarm_id: sid, can_merge: false, message: error.message };
+        swarmMergeConfirm = false;
+        renderSwarmDetail();
+      }
+      return;
+    }
+    if (action === "swarm-post" && currentSwarm) {
+      const inputEl = byId("board-text");
+      const text = inputEl?.value?.trim() || "";
+      if (!text) return;
+      const to = byId("board-to")?.value || "all";
+      const kind = byId("board-kind")?.value || "update";
+      try {
+        await request("/api/swarm/post", null, false, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ swarm_id: currentSwarm.swarm_id, text, to, kind }),
+        });
+        if (inputEl) inputEl.value = "";
+        setNotice("留言已发送到团队共享留言板。", 2500);
+        await loadSwarmDetail(currentSwarm.swarm_id);
+      } catch (error) {
+        setNotice(`发送留言失败：${error.message}`);
+      }
+    }
   });
   detail.addEventListener("change", (event) => {
     if (event.target.id !== "tools") return;
@@ -650,13 +1099,19 @@
   refresh.addEventListener("click", () => {
     void loadList();
     void loadModels();
+    void loadSwarms();
   });
+  for (const btn of document.querySelectorAll?.(".mode-tab") || []) {
+    btn.addEventListener("click", () => setViewMode(btn.dataset.mode));
+  }
   modelSelect?.addEventListener("change", () => void savePrefs({ model: modelSelect.value }));
   effortSelect?.addEventListener("change", () => void savePrefs({ reasoning_effort: effortSelect.value }));
+  autoDowngradeInput?.addEventListener("change", () => void savePrefs({ auto_downgrade: autoDowngradeInput.checked }));
   byId("show-list").addEventListener("click", () => screen("list"));
   byId("show-detail").addEventListener("click", () => screen("detail"));
   document.addEventListener("visibilitychange", schedulePoll);
   if (selected) screen("detail");
   void loadList();
   void loadModels();
+  void loadSwarms(true);
 })();

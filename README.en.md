@@ -10,7 +10,7 @@
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero%20%28Stdlib%20Only%29-0969da.svg)](#architecture)
 [![Antigravity](https://img.shields.io/badge/Google%20Antigravity-MCP%20%2B%20Native%20Sidecar-f97316.svg)](#components-optional--decoupled)
 [![Codex CLI](https://img.shields.io/badge/OpenAI%20Codex-0.154%2B%20Verified-10a37f.svg)](#prerequisites)
-[![Tests](https://img.shields.io/badge/Tests-68%20Passing-2ea44f.svg)](#development--tests)
+[![Tests](https://img.shields.io/badge/Tests-76%20Passing-2ea44f.svg)](#development--tests)
 
 [Why 1+1 > 2](#why-this-suite-11--2-synergy) · [Screenshots](#screenshots) · [Install via Agent](#option-1-let-antigravity-install-it-for-you-recommended) · [CLI Install](#option-2-manual-cli-installation) · [Daily Prompts](#daily-workflow-cheat-sheet) · [FAQ](#faq--troubleshooting)
 
@@ -33,7 +33,9 @@ Using a single coding agent for everything forces uncomfortable trade-offs:
 | **Visibility & Explanations** | Scrolling raw terminal logs or reading parroted JSON blurbs | **Signal-only progress + diff-grounded explanations**: quiet while thinking, updates only on real milestones, explains actual `git diff` in plain language |
 | **Quota Balance** | Delegating everything burns Codex limits fast while leaving Gemini idle | **Command-first + proactive `ask_question`**: Gemini handles everyday work by default; say *"hand this to GPT"* to delegate, or let Gemini ask on complex tasks |
 | **Model & Reasoning Effort Control** | Stuck with a single default model unless you manually edit CLI config files | **Dual-channel model selector**: pick any available GPT model & reasoning effort from the `Codex 对话` topbar dropdowns or directly in chat — dynamically reads `models_cache.json` without touching `config.toml` |
-| **Tracking 3 Quota Pools** | Jumping between tools to check Gemini, Claude/GPT, and ChatGPT Codex limits | **Unified 3-model dashboard**: native Sidecar shows weekly & 5-hour remaining percentages and reset countdowns side by side |
+| **Multi-Worker Codex Swarm** | Single-threaded delegation is slow and parallel agents clobber each other's files | **Codex Swarm team mode**: one Gemini coordinates multiple Codex workers in isolated Git worktrees with a live shared peer message board (`swarm_board.py`) and cumulative merge conflict preflight |
+| **Safe Diff Review & Rollback** | Worried AI edits might break things and hard to inspect/undo | **Visual Diff Workbench + Strict Safe Rollback**: color-coded diffs & L1 checks inside each card, pre-rollback patch backup + conflict guard against overwriting your manual edits, inline rework, and 1-click PR summaries |
+| **Quotas, Auto-Downgrade & ROI** | Checking 3 quota pools separately and hitting sudden 5h limits mid-task | **3-Model Quota + Smart Downgrade + ROI Analytics**: live weekly/5h cards, low-quota effort auto-downgrade & rate-limit handoff, plus an optional local ROI efficiency tab (auto-hidden when orchestrator isn't used) |
 
 > [!TIP]
 > **Best of Both Worlds**: Gemini turns rough natural language into high-precision engineering briefs, Codex executes with strict engineering discipline until tests truly pass, and Gemini verifies the real diff and explains every change back to you clearly — combining **Gemini's communicability** with **GPT's rigor**.
@@ -73,8 +75,8 @@ Both plugins are **100% independent** — install everything with one command, o
 
 | Plugin | What It Provides | Mount Points | External Deps |
 | :--- | :--- | :--- | :---: |
-| **`codex-orchestrator`** | Async stdio MCP bridge (`codex_start` / `codex_wait` / `codex_resume` / `codex_cancel` / `codex_list_models` / `codex_set_defaults`) + command-first routing & anti-parrot SOP + optional **Codex Conversation Replay** Sidecar (safe Markdown rendering + topbar model/effort switcher) | Global MCP + Global Rules + Sidebar & Aux Pane Sidecar | 0 (Pure Python & Node stdlib) |
-| **`tri-quota-monitor`** | Side-by-side weekly & 5-hour quota cards for **Gemini**, **Claude & GPT (Antigravity)**, and **Codex / GPT (ChatGPT subscription)** | Sidebar & Aux Pane Native Sidecar (**0 MCP tool bloat**) | 0 (Pure Node stdlib) |
+| **`codex-orchestrator`** | Async stdio MCP bridge (15 tools: single-job orchestration, model controls, `codex_rollback`, `codex_swarm_*` multi-worker worktrees & peer board, quota-aware downgrade & rate-limit handoff) + **Codex Conversation & Swarm Workbench** Sidecar (Markdown replay, red/green Diff, strict safe rollback, inline rework, PR summary, Swarm swimlanes & live peer board) | Global MCP + Global Rules + Sidebar & Aux Pane Sidecar | 0 (Pure Python & Node stdlib) |
+| **`tri-quota-monitor`** | Side-by-side weekly & 5-hour quota cards for **Gemini**, **Claude & GPT (Antigravity)**, and **Codex / GPT (ChatGPT subscription)** + optional **ROI Efficiency Dashboard** tab (auto-hidden when no orchestrator jobs exist) | Sidebar & Aux Pane Native Sidecar (**0 MCP tool bloat**) | 0 (Pure Node stdlib) |
 
 ---
 
@@ -131,7 +133,21 @@ Please install only the tri-quota-monitor Sidecar plugin from https://github.com
 
 ---
 
-### Option 2: Manual CLI Installation
+### Option 2: One-Line Install (No Manual Clone Required)
+
+**Windows PowerShell:**
+```powershell
+irm https://raw.githubusercontent.com/linyubo0614/antigravity-codex-suite/main/scripts/install.ps1 | iex
+```
+
+**macOS / Linux Bash:**
+```bash
+curl -fsSL https://raw.githubusercontent.com/linyubo0614/antigravity-codex-suite/main/scripts/install.sh | bash
+```
+
+> Automatically runs `scripts/doctor.py` (7 environment checks covering Python/Node/Git/Codex versions, Windows PowerShell 7 tip, and duplicate plugin backup collision checks). Run `python scripts/doctor.py --fix` to safely relocate conflicting backup folders.
+
+### Option 3: Manual Clone & Selective CLI Installation
 
 ```bash
 git clone https://github.com/linyubo0614/antigravity-codex-suite.git
@@ -183,6 +199,8 @@ python scripts/install.py --uninstall all
 | *"Ask **GPT** to audit this repo for bugs"* | Automatically dispatches with `sandbox="read-only"` (works even in blank / non-Git chats) |
 | *"List available **GPT models**"* / *"Default to **`gpt-6.2-astra` with `high`** reasoning"* | Calls `codex_list_models` / `codex_set_defaults` and syncs with the Sidecar topbar dropdowns via `~/.codex/orchestrator_prefs.json` (never mutates `config.toml`) |
 | *"Use **`gpt-6.2-sol` at `ultra`** for this investigation"* | Resolves by **per-task override > shared prefs/UI dropdown > Codex `config.toml`** and displays the model badge on the replay card |
+| *"Spin up a **Codex Swarm**: one worker for backend, one for tests, sharing contracts"* | Calls `codex_swarm_create` to launch isolated Git worktree workers with a live peer board, cumulative conflict preflight, and safe merge |
+| *"Safely **rollback** that last Codex task"* or click **Safe Rollback** in UI | Runs strict conflict preflight, backs up current working diff to a patch, and refuses to overwrite any manual edits you made afterward |
 | Need a temporary hard lock preventing Gemini from editing business code | Set `ENFORCE_ORCHESTRATOR_STRICT=1` or create `.codex/strict_mode.lock` in the repo root |
 
 ---
@@ -248,20 +266,23 @@ OpenAI removed `codex mcp-server` and `--full-auto` starting in Codex CLI `0.154
 ## Development & Tests
 
 ```bash
-# 1. Unified & orchestrator installer tests (11 tests)
+# 1. Unified installer & doctor tests (12 tests)
 python -m unittest discover -s scripts/tests -v
 
-# 2. Async MCP bridge & model-selection tests (15 tests)
+# 2. Async MCP bridge, safe rollback & Swarm tests (18 tests)
 python -m unittest discover -s .agents/plugins/codex-orchestrator/tests -v
 
 # 3. Optional write-guard hook tests (13 tests)
 python -m unittest discover -s .agents/tests -v
 
-# 4. Codex Conversation Replay Sidecar tests (19 tests)
+# 4. Codex Conversation & Swarm Sidecar tests (22 tests)
 node codex-history-ui/sidecars/codex_history/tests/test_codex_history.mjs
 
-# 5. Tri-Model Quota Monitor Sidecar tests (10 tests)
+# 5. Tri-Model Quota & ROI Analytics Sidecar tests (11 tests)
 node plugins/tri-quota-monitor/sidecars/tri_quota/tests/test_tri_quota.mjs
+
+# 6. Run 7-point environment diagnostics (add --fix to relocate conflicting backups)
+python scripts/doctor.py
 ```
 
 ---

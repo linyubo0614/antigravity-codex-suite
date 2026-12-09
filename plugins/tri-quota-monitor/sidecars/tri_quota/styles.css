@@ -104,7 +104,38 @@ body {
 .topbar-left {
   display: flex;
   align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
   min-width: 0;
+}
+
+.view-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--tq-muted);
+  border: 1px solid var(--tq-border);
+}
+
+.view-tab {
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--tq-muted-fg);
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.view-tab.is-active {
+  background: var(--tq-card);
+  color: var(--tq-fg);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 
 .brand-title-row {
@@ -591,6 +622,227 @@ body {
 
 .banked-bar strong {
   color: var(--tq-fg);
+}
+
+/* ROI Efficiency Dashboard */
+.tab-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.roi-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.roi-ranges {
+  display: inline-flex;
+  gap: 4px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--tq-muted);
+  border: 1px solid var(--tq-border);
+}
+
+.roi-range-btn {
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--tq-muted-fg);
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.roi-range-btn.is-active {
+  background: var(--tq-card);
+  color: var(--tq-fg);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.roi-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.roi-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.roi-kpi,
+.roi-card {
+  background: var(--tq-card);
+  border: 1px solid var(--tq-border);
+  border-radius: var(--tq-radius);
+  box-shadow: var(--tq-shadow);
+  padding: 13px 14px;
+  min-width: 0;
+}
+
+.roi-kpi-label {
+  font-size: 11.5px;
+  color: var(--tq-muted-fg);
+}
+
+.roi-kpi-val {
+  margin-top: 4px;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--tq-fg);
+}
+
+.roi-kpi-val[data-level="good"] { color: var(--tq-good); }
+.roi-kpi-val[data-level="warn"] { color: var(--tq-warn); }
+.roi-kpi-val[data-level="crit"] { color: var(--tq-crit); }
+
+.roi-kpi-sub {
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--tq-muted-fg);
+}
+
+.roi-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+
+@media (min-width: 720px) {
+  .roi-grid {
+    grid-template-columns: 1.25fr 1fr;
+  }
+}
+
+.roi-card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.roi-card-head h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.roi-card-sub {
+  font-size: 11px;
+  color: var(--tq-muted-fg);
+}
+
+.roi-table-wrap {
+  overflow-x: auto;
+}
+
+.roi-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.roi-table th,
+.roi-table td {
+  padding: 7px 6px;
+  text-align: left;
+  border-bottom: 1px solid var(--tq-divider);
+  white-space: nowrap;
+}
+
+.roi-table th {
+  font-size: 11px;
+  color: var(--tq-muted-fg);
+  font-weight: 550;
+}
+
+.roi-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.roi-bar-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+
+.roi-bar-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 550;
+}
+
+.roi-bar-meta {
+  color: var(--tq-muted-fg);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.roi-bar-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--tq-muted);
+  overflow: hidden;
+}
+
+.roi-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--tq-accent-codex);
+}
+
+.roi-spark {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  height: 92px;
+  padding-top: 8px;
+}
+
+.roi-spark-col {
+  flex: 1;
+  min-width: 18px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.roi-spark-bar {
+  width: 100%;
+  max-width: 24px;
+  border-radius: 4px 4px 2px 2px;
+  background: color-mix(in srgb, var(--tq-accent-codex) 78%, transparent);
+}
+
+.roi-spark-lbl {
+  font-size: 9.5px;
+  color: var(--tq-muted-fg);
+}
+
+.roi-empty,
+.roi-empty-cell {
+  padding: 18px 8px;
+  text-align: center;
+  color: var(--tq-muted-fg);
+  font-size: 12px;
 }
 
 /* Footer */

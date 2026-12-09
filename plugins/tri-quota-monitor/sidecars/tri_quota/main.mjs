@@ -1,14 +1,16 @@
 /**
  * Antigravity Native Sidecar UI Backend for Tri-Quota Monitor.
  *
- * - In Antigravity host runtime: mounts `/`, `/pane`, `/global` and `/api/quotas` via `sidecar_sdk`.
+ * - In Antigravity host runtime: mounts the pages, quota and ROI APIs via `sidecar_sdk`.
  * - In standalone mode (`--standalone` or no `ANTIGRAVITY_SIDECAR_WEB_PORT`): serves on `127.0.0.1`.
  * - Set `TRI_QUOTA_NO_LISTEN=1` when importing in offline unit tests.
  */
 
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { AGY_CACHE_TTL_MS, AGY_FORCE_DEBOUNCE_MS, getAgyQuota } from "./agy_quota.mjs";
@@ -19,6 +21,7 @@ import {
   formatCodexPlanLabel,
   getCodexQuota,
 } from "./codex_quota.mjs";
+import { getRoiAnalytics } from "./roi_analytics.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const LOGO_PATH = path.resolve(__dirname, "..", "..", "assets", "logo.svg");
@@ -272,6 +275,38 @@ export function buildQuotaOverview(agyRes, codexRes, nowMs = Date.now()) {
   };
 }
 
+async function writeQuotaSnapshot(result, env, now) {
+  if (!result?.ok || !result.data?.available || result.error || result.errorCode) return;
+  const { fiveHour, weekly } = result.data;
+  const numberOrNull = (value) => Number.isFinite(value) ? value : null;
+  try {
+    const directory = env.CODEX_HOME?.trim() || path.join(os.homedir(), ".codex");
+    const snapshot = {
+      five_hour_remaining_percent: numberOrNull(fiveHour?.remainingPercent),
+      weekly_remaining_percent: numberOrNull(weekly?.remainingPercent),
+      five_hour_resets_at: numberOrNull(fiveHour?.resetsAt),
+      weekly_resets_at: numberOrNull(weekly?.resetsAt),
+      stale: Boolean(result.stale),
+      updated_at: new Date(now).toISOString(),
+    };
+    await fs.promises.mkdir(directory, { recursive: true });
+    const temp = path.join(directory, `.quota_snapshot.${randomUUID()}.tmp`);
+    const handle = await fs.promises.open(temp, "wx", 0o600);
+    try {
+      try {
+        await handle.writeFile(JSON.stringify(snapshot) + "\n", "utf8");
+      } finally {
+        await handle.close();
+      }
+      await fs.promises.rename(temp, path.join(directory, "quota_snapshot.json"));
+    } finally {
+      await fs.promises.unlink(temp).catch(() => {});
+    }
+  } catch {
+    // Snapshot export is optional and must never interrupt quota reads.
+  }
+}
+
 export async function handleQuotas(query = {}, deps = {}) {
   const q = query || {};
   const forceAll =
@@ -320,7 +355,10 @@ export async function handleQuotas(query = {}, deps = {}) {
           error: codexSettled.reason?.message || "Codex 额度查询异常",
         };
 
-  return buildQuotaOverview(agyRes, codexRes, nowFn());
+  const now = nowFn();
+  const snapshotEnv = deps.env ?? (fetchCodex === getCodexQuota ? process.env : null);
+  if (snapshotEnv) await writeQuotaSnapshot(codexRes, snapshotEnv, now);
+  return buildQuotaOverview(agyRes, codexRes, now);
 }
 
 export function handleHealth() {
@@ -374,9 +412,9 @@ if (!isNoListen) {
   registerCleanupHooks();
 }
 
-if (!isNoListen && !isStandalone) {
+function watchBackend() {
   // Auto-retire when backend ESM files change on disk; Antigravity host (`restart_policy: "always"`) respawns fresh code.
-  const watchedFiles = ["main.mjs", "agy_quota.mjs", "codex_quota.mjs"].map((f) =>
+  const watchedFiles = ["main.mjs", "agy_quota.mjs", "codex_quota.mjs", "roi_analytics.mjs"].map((f) =>
     path.join(__dirname, f)
   );
   const readCodeSig = () =>
@@ -408,7 +446,10 @@ if (!isNoListen && !isStandalone) {
     }
   }, 3000);
   if (typeof watchTimer.unref === "function") watchTimer.unref();
+}
 
+if (!isNoListen && !isStandalone) {
+  watchBackend();
   const { SidecarApp, Response } = await import("sidecar_sdk");
   const app = new SidecarApp();
 
@@ -427,6 +468,7 @@ if (!isNoListen && !isStandalone) {
 
   app.api("/api/health", () => handleHealth(), "GET");
   app.api("/api/quotas", (data) => handleQuotas(data || {}), "GET");
+  app.api("/api/roi", (data) => getRoiAnalytics(data || {}), "GET");
 
   await app.run();
 } else if (!isNoListen) {
@@ -472,7 +514,13 @@ if (!isNoListen && !isStandalone) {
       return;
     }
 
-    if (url.pathname === "/api/quotas") {
+    if (url.pathname === "/api/quotas" || url.pathname === "/api/roi") {
+      const isRoi = url.pathname === "/api/roi";
+      if (isRoi && req.method !== "GET") {
+        res.writeHead(405, { Allow: "GET" });
+        res.end();
+        return;
+      }
       const hostHdr = String(req.headers.host || "").toLowerCase();
       const hostOk = !hostHdr || /^(?:127\.0\.0\.1|localhost)(?::\d+)?$/.test(hostHdr);
       const originHdr = String(req.headers.origin || "").trim();
@@ -480,19 +528,26 @@ if (!isNoListen && !isStandalone) {
         !originHdr || /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(originHdr);
       if (!hostOk || !originOk) {
         res.writeHead(403, { "Content-Type": "application/json; charset=utf-8" });
-        res.end(JSON.stringify({ ok: false, error: "Forbidden cross-origin quota request" }));
+        res.end(JSON.stringify({
+          ok: false,
+          error: isRoi ? "Forbidden cross-origin ROI request" : "Forbidden cross-origin quota request",
+        }));
         return;
       }
 
       const q = Object.fromEntries(url.searchParams.entries());
-      handleQuotas(q)
+      const getPayload = isRoi ? getRoiAnalytics : handleQuotas;
+      getPayload(q)
         .then((payload) => {
           res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
           res.end(JSON.stringify(payload));
         })
         .catch((err) => {
           res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
-          res.end(JSON.stringify({ ok: false, error: err?.message || "Quota query failed" }));
+          res.end(JSON.stringify({
+            ok: false,
+            error: isRoi ? "ROI query failed" : err?.message || "Quota query failed",
+          }));
         });
       return;
     }

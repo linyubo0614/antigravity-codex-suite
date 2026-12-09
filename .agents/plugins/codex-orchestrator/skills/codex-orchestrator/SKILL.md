@@ -86,7 +86,7 @@ description: >-
 | `status == "running"` 且 `silent_seconds >= 90` | 主动向用户提示 **一次**：“Codex 已连续思考超过 90 秒，进程仍在运行（耗时 `elapsed_seconds`s，进度日志：`<progress_file>`）”，询问继续等待或调用 `codex_cancel` 取消。 |
 | `status in ("completed", "failed", "cancelled")` | 结束轮询，转入阶段四真实 diff 验收与人话讲解。 |
 
-> 提示：如需中途查看所有任务或强制中止失控任务，可分别调用 `codex_list_jobs()`、`codex_status(job_id)`、`codex_cancel(job_id)`（Windows 下会清理整棵子进程树）。
+> 提示：如需中途查看所有任务或强制中止失控任务，可分别调用 `codex_list_jobs()`、`codex_status(job_id)`、`codex_cancel(job_id)`（Windows 下会清理整棵子进程树）；需要严格安全回滚某次任务改动可调用 `codex_rollback(job_id, dry_run=True/False)`；需要多 Codex 并行分工协作与同伴留言板互通，可调用 `codex_swarm_create` / `codex_swarm_wait` / `codex_swarm_post` / `codex_swarm_merge` / `codex_swarm_cancel`；若终态返回 `rate_limited: true`，应带上已有进度与 Diff 提示由 Gemini 接管未完成部分。
 
 ---
 

@@ -17,6 +17,10 @@
               <h1 class="brand-title">用量总览</h1>
               <span id="updated-stamp" class="updated-stamp mono">正在加载…</span>
             </div>
+            <nav id="view-tabs" class="view-tabs hidden" role="tablist" aria-label="视图切换">
+              <button type="button" class="view-tab is-active" data-tab="quota" role="tab" aria-selected="true">额度总览</button>
+              <button type="button" class="view-tab" data-tab="roi" role="tab" aria-selected="false">效率账单</button>
+            </nav>
           </div>
 
           <div class="topbar-right">
@@ -45,7 +49,8 @@
       </header>
 
       <main class="content">
-        <section id="quota-grid" class="quota-grid" aria-label="三模型额度卡片">
+        <div id="tab-quota" class="tab-panel">
+          <section id="quota-grid" class="quota-grid" aria-label="三模型额度卡片">
           <!-- Initial skeleton cards replaced immediately on first load -->
           <article class="quota-card skeleton-card" aria-hidden="true">
             <div class="sk-line sk-head"></div>
@@ -89,6 +94,19 @@
         </section>
 
         <section id="banked-bar" class="banked-bar hidden"></section>
+        </div>
+
+        <section id="tab-roi" class="tab-panel hidden" aria-label="AI 工程效率与额度 ROI 账单">
+          <div class="roi-toolbar">
+            <div class="roi-ranges" role="group" aria-label="统计周期">
+              <button type="button" class="roi-range-btn is-active" data-days="7">近 7 天</button>
+              <button type="button" class="roi-range-btn" data-days="30">近 30 天</button>
+              <button type="button" class="roi-range-btn" data-days="all">全部</button>
+            </div>
+            <button id="roi-copy-btn" class="refresh-btn" type="button">复制账单摘要</button>
+          </div>
+          <div id="roi-body" class="roi-body"></div>
+        </section>
       </main>
 
       <footer class="footer">

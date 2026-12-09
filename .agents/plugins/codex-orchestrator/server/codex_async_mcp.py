@@ -29,6 +29,7 @@ import atexit
 import ctypes
 import dataclasses
 import datetime
+import hashlib
 import json
 import logging
 import os
@@ -45,6 +46,8 @@ import tomllib
 import uuid
 from pathlib import Path
 from typing import Any
+
+from swarm_board import NAME as WORKER_NAME, atomic_write, exclusive_lock, post_message, read_messages
 
 # Configure logging strictly to stderr so stdout stays 100% pure JSON-RPC.
 logging.basicConfig(
@@ -64,6 +67,13 @@ VALID_SANDBOX_MODES = frozenset({"read-only", "workspace-write", "danger-full-ac
 GIT_DIFF_EXCERPT_MAX_CHARS = 8000
 MODEL_SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 STANDARD_EFFORTS = frozenset({"minimal", "low", "medium", "high", "xhigh", "max", "ultra"})
+HIGH_EFFORTS = frozenset({"high", "xhigh", "max", "ultra"})
+SAFE_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}")
+GIT_OID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
+RATE_LIMIT_ERROR = re.compile(
+    r"\b(?:429|rate[_ -]limit(?:ed|ing|[_ -]exceeded)?|usage[_ -]limit(?:[_ -]exceeded)?|quota[_ -]exceeded)\b",
+    re.I,
+)
 
 NOISE_EVENT_TYPES = frozenset(
     {
@@ -127,6 +137,83 @@ def _string(value: Any) -> str:
     return value if isinstance(value, str) else ""
 
 
+def _quota_advisory() -> dict[str, Any] | None:
+    home = _codex_home()
+    snapshot = home / "quota_snapshot.json"
+    quota = _quota_windows(_read_json_object(snapshot))
+    sessions = home / "sessions"
+    if not snapshot.exists() and not sessions.is_symlink() and not sessions.is_junction():
+        files = []
+        for folder, directories, names in os.walk(sessions):
+            directory = Path(folder)
+            directories[:] = [
+                name for name in directories
+                if not (directory / name).is_symlink() and not (directory / name).is_junction()
+            ]
+            for name in names:
+                file = directory / name
+                if name.endswith(".jsonl") and not file.is_symlink():
+                    try:
+                        info = file.stat()
+                        if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                            files.append((info.st_mtime_ns, file))
+                    except OSError:
+                        continue
+        for _, file in sorted(files, reverse=True)[:16]:
+            try:
+                for line in reversed(_quota_tail(file).splitlines()):
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(event, dict):
+                        payload = event.get("payload")
+                        quota = _quota_windows(payload if isinstance(payload, dict) else event)
+                    if quota:
+                        break
+            except OSError:
+                continue
+            if quota:
+                break
+    if quota.get("remaining_5h", 100) < 15 or quota.get("remaining_week", 100) < 10:
+        return {"remaining_5h": quota.get("remaining_5h"), "remaining_week": quota.get("remaining_week"),
+                "recommended_reasoning_effort": "medium"}
+    return None
+
+
+def _quota_tail(file: Path) -> str:
+    entry = file.lstat()
+    if not stat.S_ISREG(entry.st_mode) or entry.st_nlink != 1:
+        return ""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    with os.fdopen(os.open(file, flags), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not os.path.samestat(entry, info) or info.st_nlink != 1:
+            return ""
+        stream.seek(max(0, info.st_size - 1024 * 1024))
+        return stream.read(1024 * 1024).decode("utf-8", errors="replace")
+
+
+def _quota_windows(snapshot: dict[str, Any]) -> dict[str, float]:
+    windows = snapshot.get("rate_limits", snapshot)
+    if not isinstance(windows, dict) or windows.get("limit_id") not in (None, "", "codex"):
+        return {}
+    result = {}
+    for key, exported, aliases, minutes in (
+        ("remaining_5h", "five_hour_remaining_percent", ("five_hour", "5h", "primary"), 300),
+        ("remaining_week", "weekly_remaining_percent", ("weekly", "week", "secondary"), 10080),
+    ):
+        remaining = snapshot.get(exported, snapshot.get(key, windows.get(key)))
+        for alias in aliases:
+            window = windows.get(alias)
+            if isinstance(window, dict) and (window.get("window_minutes") in (None, minutes)):
+                used = window.get("used_percent")
+                remaining = window.get("remaining_percent", 100 - used if type(used) in (int, float) else remaining)
+        if type(remaining) in (int, float) and 0 <= remaining <= 100:
+            result[key] = remaining
+    return result
+
+
 def _model_state() -> tuple[dict[str, Any], dict[str, list[str]]]:
     home = _codex_home()
     config_text = _read_text(home / "config.toml", follow_link=True)
@@ -159,7 +246,8 @@ def _model_state() -> tuple[dict[str, Any], dict[str, list[str]]]:
                 })
     prefs_file = home / "orchestrator_prefs.json"
     raw = _read_json_object(prefs_file)
-    prefs = {key: _string(raw.get(key)) for key in ("model", "reasoning_effort", "updated_at")}
+    prefs: dict[str, Any] = {key: _string(raw.get(key)) for key in ("model", "reasoning_effort", "updated_at")}
+    prefs["auto_downgrade"] = raw.get("auto_downgrade") is True
     config = config or {}
     defaults = {"model": _string(config.get("model")), "reasoning_effort": _string(config.get("model_reasoning_effort"))}
     effective = {key: prefs[key] or defaults[key] for key in defaults}
@@ -180,6 +268,9 @@ def _save_model_prefs(input: dict[str, Any]) -> dict[str, Any]:
     model = input.get("model", prefs["model"])
     has_effort = "reasoning_effort" in input
     effort = input.get("reasoning_effort", prefs["reasoning_effort"])
+    auto_downgrade = input.get("auto_downgrade", prefs["auto_downgrade"])
+    if type(auto_downgrade) is not bool:
+        raise ValueError("auto_downgrade must be a boolean")
     if not isinstance(model, str) or (model and not MODEL_SLUG.fullmatch(model)):
         raise ValueError("Invalid model slug")
     if model and known and model not in known:
@@ -197,6 +288,7 @@ def _save_model_prefs(input: dict[str, Any]) -> dict[str, Any]:
     updated = {
         "model": model, "reasoning_effort": effort,
         "updated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+        "auto_downgrade": auto_downgrade,
     }
     reject_link()
     file.parent.mkdir(parents=True, exist_ok=True)
@@ -221,16 +313,23 @@ class ModelSelection:
     model_source: str
     cli_model: str
     cli_effort: str
+    quota_advisory: dict[str, Any] | None = None
+    downgraded_from: str = ""
 
-    def metadata(self) -> dict[str, str]:
-        return {
+    def metadata(self) -> dict[str, Any]:
+        result: dict[str, Any] = {
             "model": self.model,
             "reasoning_effort": self.reasoning_effort,
             "model_source": self.model_source,
         }
+        if self.quota_advisory:
+            result["quota_advisory"] = self.quota_advisory
+        if self.downgraded_from:
+            result["downgraded_from"] = self.downgraded_from
+        return result
 
 
-def _select_job_model(model: str, effort: str, extra_config: list[str]) -> ModelSelection:
+def _select_job_model(model: str, effort: str, extra_config: list[str], *, quota_aware: bool = False) -> ModelSelection:
     info, known = _model_state()
     prefs = info["prefs"]
     defaults = info["config_defaults"]
@@ -251,9 +350,17 @@ def _select_job_model(model: str, effort: str, extra_config: list[str]) -> Model
     if not effort and not extra_effort and preferred_effort not in _supported_efforts(known, selected_model):
         preferred_effort = ""
     cli_effort = effort or preferred_effort
+    selected_effort = extra_effort or cli_effort or defaults["reasoning_effort"]
+    advisory = _quota_advisory() if quota_aware else None
+    downgraded_from = ""
+    if (advisory and prefs["auto_downgrade"] and not effort and "model_reasoning_effort" not in extra
+            and selected_effort in HIGH_EFFORTS and "medium" in _supported_efforts(known, selected_model)):
+        downgraded_from = selected_effort
+        selected_effort = cli_effort = "medium"
     return ModelSelection(
-        selected_model, extra_effort or cli_effort or defaults["reasoning_effort"], source,
+        selected_model, selected_effort, source,
         model or ("" if extra_model else prefs["model"]), "" if extra_effort else cli_effort,
+        advisory, downgraded_from,
     )
 
 
@@ -861,6 +968,421 @@ def _collect_git_diff_stat(cwd: Path) -> dict[str, Any]:
     return _collect_git_context(cwd)["git_diff_stat"]
 
 
+def _git(cwd: Path, *args: str, data: bytes | None = None, check: bool = True) -> subprocess.CompletedProcess:
+    env = _build_child_env()
+    env.update({"GIT_OPTIONAL_LOCKS": "0", "LC_ALL": "C"})
+    result = subprocess.run(
+        ["git", "-c", "core.quotePath=true", "-c", "apply.ignoreWhitespace=no", *args],
+        cwd=cwd, input=data, capture_output=True, timeout=60, env=env,
+        creationflags=_subprocess_creationflags(),
+    )
+    if check and result.returncode:
+        raise ValueError(result.stderr.decode("utf-8", errors="replace").strip() or f"git {args[0]} failed")
+    return result
+
+
+def _git_root(cwd: Path) -> Path:
+    return Path(_git(cwd, "rev-parse", "--show-toplevel").stdout.decode("utf-8").rstrip("\r\n")).resolve()
+
+
+def _git_lock(root: Path):
+    directory = Path(_git(root, "rev-parse", "--absolute-git-dir").stdout.decode("utf-8").rstrip("\r\n"))
+    return exclusive_lock(directory / "codex-orchestrator.lock")
+
+
+def _status_paths(root: Path) -> dict[str, str]:
+    records = _git(root, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames").stdout
+    return {line[3:].decode("utf-8"): line[:2].decode("ascii") for line in records.split(b"\0") if line}
+
+
+def _untracked_files(root: Path, status: dict[str, str], job_directory: Path) -> list[str]:
+    files = [name for name, state in status.items() if state == "??"]
+    archive = job_directory.parent if job_directory.parent != root else job_directory
+    if not archive.is_relative_to(root):
+        return files
+    prefix = archive.relative_to(root).as_posix() + "/"
+    return [name for name in files if not name.startswith(prefix)]
+
+
+def _tracked_patch(root: Path, head: str = "HEAD") -> bytes:
+    return _git(root, "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--binary",
+                "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", head, "--").stdout
+
+
+def _untracked_patch(root: Path, files: list[str]) -> bytes:
+    patches = []
+    for name in files:
+        result = _git(root, "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--binary",
+                      "--src-prefix=a/", "--dst-prefix=b/", "--no-index", "--", "/dev/null", name, check=False)
+        if result.returncode != 1 or not result.stdout.startswith(b"diff --git "):
+            raise ValueError(f"Cannot capture untracked file: {name}")
+        patches.append(result.stdout)
+    return b"".join(patches)
+
+
+def _patch_files(root: Path, patch: bytes) -> list[dict[str, Any]]:
+    if not patch:
+        return []
+    records = _git(root, "apply", "--numstat", "-z", "-", data=patch).stdout
+    files = []
+    for line in records.split(b"\0"):
+        if not line:
+            continue
+        added, deleted, name = line.decode("utf-8").split("\t", 2)
+        if not name:
+            raise ValueError("Patch contains a rename or an unsupported filename")
+        files.append({"path": name, "additions": None if added == "-" else int(added),
+                      "deletions": None if deleted == "-" else int(deleted)})
+    return files
+
+
+def _file_signature(root: Path, name: str) -> str:
+    relative = Path(name)
+    if relative.anchor or any(part in ("..", ".git") for part in relative.parts):
+        raise ValueError(f"Unsafe patch path: {name}")
+    file = root / relative
+    for parent in file.parents:
+        if parent == root:
+            break
+        if parent.is_symlink() or parent.is_junction():
+            return "linked-parent"
+    if file.is_symlink():
+        return "link:" + hashlib.sha256(os.fsencode(os.readlink(file))).hexdigest()
+    if file.is_junction() or file.is_dir():
+        return "directory"
+    try:
+        info = file.lstat()
+    except FileNotFoundError:
+        return "missing"
+    if not stat.S_ISREG(info.st_mode):
+        return "special"
+    with file.open("rb") as stream:
+        return f"file:{int(bool(info.st_mode & stat.S_IXUSR))}:{hashlib.file_digest(stream, 'sha256').hexdigest()}"
+
+
+def _write_json(path: Path, value: dict) -> None:
+    atomic_write(path, (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+
+
+def _write_patch(path: Path, patch: bytes) -> None:
+    patch.decode("utf-8")
+    atomic_write(path, patch)
+
+
+def _overlapping_jobs(directory: Path, meta: dict, root: Path) -> list[str]:
+    """Detect archived writer jobs whose intervals overlap this job or the rollback."""
+    overlaps = []
+    for entry in directory.parent.iterdir():
+        if (entry == directory or not SAFE_ID.fullmatch(entry.name) or entry.is_symlink()
+                or entry.is_junction() or not entry.is_dir()):
+            continue
+        other = _read_json_object(entry / "meta.json")
+        if other.get("sandbox") == "read-only":
+            continue
+        location = _string(other.get("git_root")) or _string(other.get("cwd"))
+        if not location or Path(location) != root:
+            continue
+        if other.get("status") == "running":
+            overlaps.append(entry.name)
+            continue
+        try:
+            started = datetime.datetime.fromisoformat(meta["started_at"])
+            finished = datetime.datetime.fromisoformat(meta["finished_at"])
+            other_start = datetime.datetime.fromisoformat(other["started_at"])
+            other_finish = datetime.datetime.fromisoformat(other["finished_at"])
+            if started < other_finish and other_start < finished:
+                overlaps.append(entry.name)
+        except (KeyError, TypeError, ValueError):
+            continue
+    return sorted(overlaps)
+
+
+def _save_diff(job: JobState) -> None:
+    if not job.base_head or job.initial_paths is None:
+        return
+    root = _git_root(job.cwd)
+    status = _status_paths(root)
+    untracked = _untracked_files(root, status, job.job_dir)
+    new_files = [name for name in untracked if name not in job.initial_paths]
+    tracked = _tracked_patch(root, job.base_head)
+    patch = tracked + _untracked_patch(root, new_files)
+    files = _patch_files(root, patch)
+    protected = [entry["path"] for entry in files if entry["path"] in job.initial_paths]
+    signatures = {entry["path"]: _file_signature(root, entry["path"]) for entry in files}
+    stat_text = _git(root, "-c", "core.quotePath=false", "apply", "--stat", "-",
+                     data=patch).stdout.decode("utf-8").strip() if patch else ""
+    status_text = _git(root, "-c", "core.quotePath=false", "status", "--short", "-uall").stdout.decode("utf-8").strip()
+    _write_patch(job.job_dir / "diff.patch", patch)
+    _write_json(job.job_dir / "diff_stat.json", {
+        "base_head": job.base_head, "final_head": _get_git_head(root), "status_short": status_text,
+        "diff_stat": stat_text, "untracked_files": untracked, "new_untracked_files": new_files,
+        "files": files, "signatures": signatures, "protected_files": protected,
+        "patch_sha256": hashlib.sha256(patch).hexdigest(),
+    })
+    excerpt = tracked.decode("utf-8")
+    job.cached_git_diff_stat = {"available": True, "status_short": status_text, "diff_stat": stat_text, "error": None}
+    job.cached_git_context = {
+        "git_diff_stat": job.cached_git_diff_stat, "git_diff_excerpt": excerpt[:GIT_DIFF_EXCERPT_MAX_CHARS],
+        "git_diff_truncated": len(excerpt) > GIT_DIFF_EXCERPT_MAX_CHARS, "untracked_files": untracked,
+    }
+
+
+def rollback_job_dir(directory: Path, dry_run: bool = True) -> dict[str, Any]:
+    if type(dry_run) is not bool:
+        raise ValueError("dry_run must be a boolean")
+    meta = _read_json_object(directory / "meta.json")
+    snapshot = _read_json_object(directory / "diff_stat.json")
+    patch_text = _read_text(directory / "diff.patch")
+    changed_files: list[str] = []
+
+    def result(can_rollback: bool, message: str, conflicts: list[str] | None = None) -> dict:
+        return {"ok": can_rollback, "can_rollback": can_rollback, "conflicts": conflicts or [],
+                "changed_files": changed_files, "message": message}
+
+    stored_cwd = _string(meta.get("cwd"))
+    if not stored_cwd or meta.get("status") == "running" or not patch_text:
+        return result(False, "No completed job with a saved patch")
+    patch = patch_text.encode("utf-8")
+    root = _git_root(Path(stored_cwd))
+    files = [entry["path"] for entry in _patch_files(root, patch)]
+    protected = set(snapshot.get("protected_files", []))
+    changed_files = [name for name in files if name not in protected]
+    if snapshot.get("patch_sha256") and hashlib.sha256(patch).hexdigest() != snapshot["patch_sha256"]:
+        return result(False, "The saved patch changed", changed_files)
+    if not changed_files:
+        return result(False, "The patch has no job-owned changes", sorted(protected))
+    starts = [match.start() for match in re.finditer(rb"(?m)^diff --git ", patch)] + [len(patch)]
+    if len(starts) != len(files) + 1:
+        return result(False, "The patch cannot be mapped to individual files", changed_files)
+    blocks = [(name, patch[start:end]) for name, start, end in zip(files, starts, starts[1:])
+              if name not in protected]
+    owned_patch = b"".join(block for _, block in blocks)
+    options = ("apply", "--reverse", "--whitespace=nowarn")
+
+    def preflight() -> dict | None:
+        overlaps = _overlapping_jobs(directory, meta, root)
+        if overlaps:
+            return result(False, "Other writer jobs overlap this workspace: " + ", ".join(overlaps), changed_files)
+        current_head = _get_git_head(root)
+        if snapshot.get("base_head") and (current_head != snapshot["base_head"] or
+                                          snapshot.get("final_head", current_head) != current_head):
+            return result(False, "HEAD differs from the job baseline", changed_files)
+        status = _status_paths(root)
+        signatures = snapshot.get("signatures", {})
+        new_untracked = set(snapshot.get("new_untracked_files", []))
+        conflicts = []
+        for name in changed_files:
+            current = _file_signature(root, name)
+            git_state = status.get(name, "  ")
+            if (current in ("linked-parent", "directory", "special")
+                    or git_state[0] not in (" ", "?")
+                    or (name in new_untracked and git_state != "??")
+                    or (name in signatures and signatures[name] != current)):
+                conflicts.append(name)
+        if not signatures:
+            conflicts.extend(snapshot.get("untracked_files", []))
+        if conflicts:
+            return result(False, "Files changed after the job or have staged changes", sorted(set(conflicts)))
+        check = _git(root, *options, "--check", "-", data=owned_patch, check=False)
+        if check.returncode:
+            conflicts = [
+                name for name, block in blocks
+                if _git(root, *options, "--check", "-", data=block, check=False).returncode
+            ]
+            return result(False, check.stderr.decode("utf-8", errors="replace").strip(), conflicts or changed_files)
+        return None
+
+    if dry_run:
+        return preflight() or result(True, "The saved patch can be reversed")
+    with _git_lock(root):
+        conflict = preflight()
+        if conflict:
+            return conflict
+        pending = _status_paths(root)
+        backup = _tracked_patch(root) + _untracked_patch(root, _untracked_files(root, pending, directory))
+        _write_patch(directory / "pre_rollback_backup.patch", backup)
+        conflict = preflight()
+        if conflict:
+            return conflict
+        applied = _git(root, *options, "-", data=owned_patch, check=False)
+        if applied.returncode:
+            return preflight() or result(False, applied.stderr.decode("utf-8", errors="replace").strip(), changed_files)
+        return result(True, "Rollback applied. Backup saved to pre_rollback_backup.patch")
+
+
+def _rate_limit_flags(job: JobState) -> dict[str, bool]:
+    limited = RATE_LIMIT_ERROR.search(_read_tail(job.stderr_file))
+    if not limited:
+        for line in _read_tail(job.events_file, max_bytes=65536, max_lines=100).splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event, dict):
+                continue
+            item = event.get("item")
+            if (event.get("type") in ("error", "turn.failed", "response.failed") or
+                    isinstance(item, dict) and item.get("type") == "error"):
+                if RATE_LIMIT_ERROR.search(line):
+                    limited = True
+                    break
+    return {"rate_limited": True, "handoff_recommended": True} if limited else {}
+
+
+def _swarm_state(directory: Path) -> dict:
+    if not SAFE_ID.fullmatch(directory.name) or directory.resolve() != directory:
+        raise ValueError("Invalid Swarm directory")
+    state = _read_json_object(directory / "swarm.json")
+    if state.get("swarm_id") != directory.name or not isinstance(state.get("workers"), list):
+        raise ValueError(f"Unknown swarm_id: {directory.name}")
+    return state
+
+
+def _git_message(result: subprocess.CompletedProcess) -> str:
+    return (result.stderr or result.stdout).decode("utf-8", errors="replace").strip()
+
+
+def _branch_changes(root: Path, start: str, end: str) -> set[str]:
+    raw = _git(root, "diff", "--no-renames", "--name-only", "-z", start, end, "--").stdout
+    return {part.decode("utf-8") for part in raw.split(b"\0") if part}
+
+
+def _merge_tree(root: Path, current: str, head: str) -> tuple[str, list[str], str]:
+    merged = _git(root, "merge-tree", "--write-tree", "--name-only", "-z", current, head, check=False)
+    if merged.returncode in (0, 1) and merged.stdout:
+        records = merged.stdout.decode("utf-8").split("\0")
+        tree = records[0]
+        conflicts = []
+        for name in records[1:]:
+            if not name:
+                break
+            conflicts.append(name)
+        if merged.returncode == 1 and not conflicts:
+            return "", [], "Git reported a merge conflict without paths"
+        return tree, sorted(set(conflicts)), ""
+    if merged.returncode != 129:
+        return "", [], _git_message(merged)
+    ancestor = _git(root, "merge-base", current, head).stdout.decode("ascii").strip()
+    ours = _branch_changes(root, ancestor, current)
+    theirs = _branch_changes(root, ancestor, head)
+    conflicts = sorted({path for path in theirs for other in ours
+                        if path == other or path.startswith(other + "/") or other.startswith(path + "/")})
+    return "", conflicts, ""
+
+
+def _virtual_merge(root: Path, tree: str, current: str, head: str) -> str:
+    return _git(root, "-c", "user.name=Codex Swarm", "-c", "user.email=codex-swarm@localhost",
+                "commit-tree", tree, "-p", current, "-p", head, "-m", "Swarm merge preflight").stdout.decode("ascii").strip()
+
+
+def merge_swarm_dir(directory: Path, workers: list[str] | None = None, dry_run: bool = True) -> dict:
+    if type(dry_run) is not bool or (workers is not None and
+            (not isinstance(workers, list) or any(not isinstance(name, str) for name in workers))):
+        raise ValueError("Invalid Swarm merge arguments")
+    state = _swarm_state(directory)
+    base = _string(state.get("base_head"))
+    if not GIT_OID.fullmatch(base):
+        raise ValueError("Invalid Swarm base HEAD")
+    root = _git_root(Path(state["cwd"]))
+    roster = {worker["name"]: worker for worker in state["workers"]}
+    if workers is not None and (set(workers) - roster.keys() or len(workers) != len(set(workers))):
+        raise ValueError("Unknown or duplicate Worker names")
+    selected = list(roster) if workers is None else workers
+    rows: list[dict] = []
+
+    def response(ok: bool, message: str, conflicts: list[str] | None = None) -> dict:
+        return {"ok": ok, "can_merge": ok, "workers": rows, "message": message,
+                "conflicts": conflicts if conflicts is not None else sorted({p for row in rows for p in row["conflicts"]})}
+
+    def preview(start: str) -> list[tuple[str, str]]:
+        current = start
+        candidates: list[tuple[str, str]] = []
+        fallback_paths: set[str] = set()
+        for name in selected:
+            worker = roster[name]
+            branch = worker.get("branch")
+            row = {"worker": name, "branch": branch, "has_commits": False, "can_merge": True,
+                   "conflicts": [], "diff_stat": ""}
+            rows.append(row)
+            if not branch:
+                continue
+            if not WORKER_NAME.fullmatch(name) or branch != f"codex-swarm/{directory.name}/{name}":
+                raise ValueError(f"Invalid Worker branch: {name}")
+            ref = f"refs/heads/{branch}"
+            branch_head = _git(root, "rev-parse", "--verify", ref, check=False)
+            if branch_head.returncode:
+                row.update(can_merge=False, message=_git_message(branch_head))
+                continue
+            head = branch_head.stdout.decode("ascii").strip()
+            row["has_commits"] = _git(root, "merge-base", "--is-ancestor", head, base, check=False).returncode == 1
+            if not row["has_commits"]:
+                continue
+            row["diff_stat"] = _git(root, "diff", "--stat", f"{base}...{head}", "--").stdout.decode("utf-8").strip()
+            if _git(root, "merge-base", "--is-ancestor", head, start, check=False).returncode == 0:
+                continue
+            tree, conflicts, error = _merge_tree(root, current, head)
+            if not tree and not error and not conflicts:
+                paths = _branch_changes(root, base, head)
+                conflicts = sorted({path for path in paths for other in fallback_paths
+                                    if path == other or path.startswith(other + "/") or other.startswith(path + "/")})
+                fallback_paths |= paths
+            row["can_merge"] = not conflicts and not error
+            row["conflicts"] = conflicts
+            if error:
+                row["message"] = error
+            if row["can_merge"]:
+                candidates.append((name, head))
+                if tree and _git(root, "merge-base", "--is-ancestor", head, current, check=False).returncode != 0:
+                    current = _virtual_merge(root, tree, current, head)
+        return candidates
+
+    start = _get_git_head(root)
+    if not start:
+        return response(False, "The main worktree has no HEAD")
+    if dry_run:
+        preview(start)
+        return response(all(row["can_merge"] for row in rows), "Merge preflight finished")
+    with _git_lock(root):
+        dirty = _status_paths(root)
+        if dirty:
+            return response(False, "The main worktree must be clean", sorted(dirty))
+        git_dir = Path(_git(root, "rev-parse", "--absolute-git-dir").stdout.decode("utf-8").strip())
+        if any((git_dir / marker).exists() for marker in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD",
+                                                         "rebase-merge", "rebase-apply", "sequencer", "BISECT_LOG")):
+            return response(False, "A Git operation is already in progress")
+        candidates = preview(start)
+        if any(not row["can_merge"] for row in rows):
+            return response(False, "Merge preflight rejected one or more branches")
+        if not candidates:
+            return response(True, "No new Worker commits")
+        # Publish through one fast-forward after every no-ff merge succeeds in isolation.
+        with tempfile.TemporaryDirectory(prefix="codex-swarm-merge-") as scratch:
+            temporary = Path(scratch) / "worktree"
+            hooks = Path(scratch) / "hooks"
+            hooks.mkdir()
+            settings = ("-c", f"core.hooksPath={hooks.as_posix()}", "-c", "rerere.enabled=false")
+            _git(root, *settings, "worktree", "add", "--detach", str(temporary), start)
+            try:
+                for name, head in candidates:
+                    merged = _git(temporary, *settings, "merge", "--no-ff", "--no-edit", "--no-gpg-sign", head, check=False)
+                    if merged.returncode:
+                        raw = _git(temporary, "diff", "--name-only", "--diff-filter=U", "-z", check=False).stdout
+                        conflicts = [item.decode("utf-8") for item in raw.split(b"\0") if item]
+                        row = next(row for row in rows if row["worker"] == name)
+                        row.update(can_merge=False, conflicts=conflicts)
+                        return response(False, _git_message(merged))
+                dirty = _status_paths(root)
+                if _get_git_head(root) != start or dirty:
+                    return response(False, "The main worktree changed during preflight", sorted(dirty))
+                final = _get_git_head(temporary)
+                published = _git(root, *settings, "merge", "--ff-only", "--no-overwrite-ignore", final, check=False)
+                if published.returncode:
+                    return response(False, _git_message(published))
+            finally:
+                _git(root, "worktree", "remove", "--force", str(temporary))
+    return response(True, "Worker branches merged")
+
+
 @dataclasses.dataclass
 class JobState:
     job_id: str
@@ -892,6 +1414,10 @@ class JobState:
     cached_git_diff_stat: dict[str, Any] | None = None
     cached_git_context: dict[str, Any] | None = None
     base_head: str | None = None
+    initial_paths: set[str] | None = None
+    sandbox: str = ""
+    git_root: Path | None = None
+    snapshot_error: str = ""
 
     def elapsed_seconds(self) -> float:
         end = self.finished_monotonic if self.finished_monotonic is not None else time.monotonic()
@@ -917,6 +1443,10 @@ class JobState:
             "mode": self.mode,
             "status": self.status,
             "cwd": str(self.cwd),
+            "base_head": self.base_head,
+            "sandbox": self.sandbox,
+            "git_root": str(self.git_root) if self.git_root else None,
+            "snapshot_error": self.snapshot_error,
             "pid": self.process.pid,
             "session_id": self.session_id,
             "exit_code": self.exit_code,
@@ -930,11 +1460,7 @@ class JobState:
             "stderr_file": str(self.stderr_file),
         }
         try:
-            self.meta_file.write_text(
-                json.dumps(meta, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-                newline="\n",
-            )
+            _write_json(self.meta_file, meta)
         except OSError as exc:
             LOGGER.warning("Failed to write meta.json for %s: %s", self.job_id, exc)
 
@@ -946,6 +1472,8 @@ class CodexJobManager:
         self.schema_path = schema_path or (Path(__file__).resolve().parent / "report_schema.json")
         self._jobs: dict[str, JobState] = {}
         self._lock = threading.RLock()
+        self._job_roots: set[Path] = set()
+        self._swarm_cursors: dict[str, tuple[int, dict[str, tuple[str, str]]]] = {}
 
     def _resolve_cwd(self, cwd: str) -> Path:
         raw = (cwd or "").strip() or os.environ.get("CODEX_DEFAULT_CWD", "").strip() or os.getcwd()
@@ -960,16 +1488,253 @@ class CodexJobManager:
                 return True
         return False
 
-    def _create_job_dir(self, cwd_path: Path) -> tuple[str, Path]:
+    def _jobs_root(self, cwd: Path) -> Path:
+        configured = os.environ.get("CODEX_JOBS_ROOT", "").strip()
+        return Path(configured).expanduser().resolve() if configured else cwd / ".codex" / "jobs"
+
+    def _roots(self) -> list[Path]:
+        default_cwd = Path(os.environ.get("CODEX_DEFAULT_CWD", "").strip() or os.getcwd()).expanduser().resolve()
+        return sorted(self._job_roots | {self._jobs_root(default_cwd), self._jobs_root(Path.cwd().resolve()),
+                                        _codex_home() / "orchestrator_jobs"})
+
+    def _create_job_dir(self, cwd_path: Path, job_root: Path | None = None) -> tuple[str, Path]:
         stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
         job_id = f"{stamp}-{uuid.uuid4().hex[:6]}"
-        jobs_root_raw = os.environ.get("CODEX_JOBS_ROOT", "").strip()
-        if jobs_root_raw:
-            job_dir = Path(jobs_root_raw).expanduser().resolve() / job_id
-        else:
-            job_dir = cwd_path / ".codex" / "jobs" / job_id
+        root = job_root or self._jobs_root(cwd_path)
+        self._job_roots.add(root)
+        job_dir = root / job_id
         job_dir.mkdir(parents=True, exist_ok=True)
         return job_id, job_dir
+
+    def rollback_job(self, *, job_id: str, dry_run: bool = True) -> dict[str, Any]:
+        if not SAFE_ID.fullmatch(job_id):
+            raise ValueError("Invalid job_id")
+        for root in self._roots():
+            directory = root / job_id
+            if directory.is_dir() and directory.resolve() == directory:
+                return rollback_job_dir(directory, dry_run)
+        raise KeyError(f"Unknown job_id: {job_id}")
+
+    def _find_swarm(self, swarm_id: str) -> tuple[Path, dict]:
+        if not SAFE_ID.fullmatch(swarm_id):
+            raise ValueError("Invalid swarm_id")
+        for root in self._roots():
+            directory = root / "swarms" / swarm_id
+            if directory.is_dir() and directory.resolve() == directory:
+                return directory, _swarm_state(directory)
+        raise KeyError(f"Unknown swarm_id: {swarm_id}")
+
+    def swarm_create(self, *, goal: str, cwd: str, workers: list[dict]) -> dict:
+        if not isinstance(goal, str) or not goal.strip() or not isinstance(workers, list) or not 1 <= len(workers) <= 6:
+            raise ValueError("A goal and one to six Workers are required")
+        roster = []
+        for worker in workers:
+            if not isinstance(worker, dict):
+                raise ValueError("Each Worker must be an object")
+            name, role, prompt = (_string(worker.get(key)) for key in ("name", "role", "prompt"))
+            sandbox = worker.get("sandbox", "workspace-write")
+            if (not WORKER_NAME.fullmatch(name) or name in ("all", "coordinator")
+                    or any(member["name"] == name for member in roster)
+                    or not role.strip() or not prompt.strip() or sandbox not in ("workspace-write", "read-only")):
+                raise ValueError(f"Invalid or duplicate Worker: {name}")
+            for key in ("model", "reasoning_effort"):
+                if key in worker and not isinstance(worker[key], str):
+                    raise ValueError(f"{key} must be a string")
+            roster.append({"name": name, "role": role, "prompt": prompt, "sandbox": sandbox,
+                           "model": worker.get("model", ""), "reasoning_effort": worker.get("reasoning_effort", "")})
+
+        requested_cwd = self._resolve_cwd(cwd)
+        root = _git_root(requested_cwd)
+        base = _get_git_head(root)
+        if not base:
+            raise ValueError("Swarm requires a Git repository with a HEAD")
+        swarm_id = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:8]
+        jobs_root = self._jobs_root(root)
+        if not os.environ.get("CODEX_JOBS_ROOT", "").strip() and _git(
+                root, "check-ignore", "--quiet", "--", ".codex/jobs/swarms/", check=False).returncode:
+            jobs_root = _codex_home() / "orchestrator_jobs"
+        self._job_roots.add(jobs_root)
+        directory = jobs_root / "swarms" / swarm_id
+        board = directory / "board"
+        board.mkdir(parents=True)
+        atomic_write(board / "board.jsonl", b"")
+        (directory / "worktrees").mkdir()
+        relative_cwd = requested_cwd.relative_to(root)
+        state = {"swarm_id": swarm_id, "goal": goal, "cwd": str(root), "base_head": base,
+                 "board_dir": str(board), "created_at": _now_iso(), "workers": []}
+        created = []
+        members = ", ".join(f"{worker['name']} ({worker['role']})" for worker in roster)
+        board_cli = f'python "{Path(__file__).with_name("swarm_board.py").as_posix()}"'
+        board_cli += f' --board "{board.as_posix()}"'
+        try:
+            for worker in roster:
+                name = worker["name"]
+                writable = worker["sandbox"] == "workspace-write"
+                branch = f"codex-swarm/{swarm_id}/{name}" if writable else None
+                worktree = directory / "worktrees" / name if writable else root
+                if writable:
+                    _git(root, "-c", "core.hooksPath=/dev/null", "worktree", "add", "-b", branch, str(worktree), base)
+                    created.append((worktree, branch))
+                worker_cwd = worktree / relative_cwd
+                if not worker_cwd.is_dir():
+                    raise ValueError(f"Worker checkout has no directory: {relative_cwd}")
+                protocol = (
+                    f"You are Swarm Worker {name}. Team: {members}.\n"
+                    f"Read requests and contracts: {board_cli} read --since 0\n"
+                    f'Share updates or handoffs: {board_cli} post --from {name} --to all --kind update --text "message"\n'
+                    "Use --to <worker> or @worker in the text to direct a handoff. "
+                    "Record shared contracts before changing shared interfaces.\n"
+                )
+                if writable:
+                    protocol += "Swarm integration uses commits on your Worker branch when the task permits commits.\n"
+                job = self.start_job(
+                    prompt=f"{protocol}\nTeam goal: {goal}\n\n{worker['prompt']}", cwd=str(worker_cwd),
+                    sandbox=worker["sandbox"], model=worker["model"], reasoning_effort=worker["reasoning_effort"],
+                    add_dirs=[board], job_root=jobs_root,
+                )
+                state["workers"].append({
+                    "name": name, "role": worker["role"], "sandbox": worker["sandbox"], "branch": branch,
+                    "worktree_path": str(worktree), "cwd": str(worker_cwd),
+                    **{key: job[key] for key in ("job_id", "status", "model", "reasoning_effort")},
+                })
+            _write_json(directory / "swarm.json", state)
+        except Exception:
+            for worker in state["workers"]:
+                self.cancel_job(job_id=worker["job_id"])
+            for worktree, branch in reversed(created):
+                removed = _git(root, "worktree", "remove", "--force", str(worktree), check=False)
+                if removed.returncode == 0:
+                    _git(root, "branch", "-D", branch, check=False)
+            raise
+        return state
+
+    def _worker_status(self, directory: Path, worker: dict) -> dict:
+        job_id = worker["job_id"]
+        job_dir = directory.parent.parent / job_id
+        if job_id in self._jobs:
+            details = self.status_job(job_id=job_id)
+        else:
+            meta = _read_json_object(job_dir / "meta.json")
+            details = {key: meta[key] for key in ("status", "session_id", "started_at", "finished_at", "exit_code")
+                       if key in meta}
+            if details.get("started_at"):
+                end = datetime.datetime.fromisoformat(details.get("finished_at") or _now_iso())
+                start = datetime.datetime.fromisoformat(details["started_at"])
+                details["elapsed_seconds"] = round(max(0, (end - start).total_seconds()), 2)
+        snapshot = _read_json_object(job_dir / "diff_stat.json")
+        return {**worker, **details, "diff_stat": snapshot.get("diff_stat", ""),
+                "diff_files": snapshot.get("files", [])}
+
+    def swarm_status(self, *, swarm_id: str) -> dict:
+        directory, state = self._find_swarm(swarm_id)
+        return {**state, "workers": [self._worker_status(directory, worker) for worker in state["workers"]],
+                "board_messages": read_messages(directory / "board", limit=None)[-50:]}
+
+    def swarm_wait(self, *, swarm_id: str, wait_seconds: float = 20) -> dict:
+        deadline = time.monotonic() + max(0.0, min(25.0, float(wait_seconds)))
+        while True:
+            directory, state = self._find_swarm(swarm_id)
+            since, previous = self._swarm_cursors.get(swarm_id, (0, {}))
+            updates = []
+            current = {}
+            for worker in state["workers"]:
+                status = self._worker_status(directory, worker)
+                job_id = worker["job_id"]
+                new_events = []
+                if job_id in self._jobs:
+                    job = self._jobs[job_id]
+                    new_events = self._drain_events(job, include_partial_tail=status["status"] != "running")
+                    status["session_id"] = job.session_id
+                name = worker["name"]
+                current[name] = (job_id, status["status"])
+                if new_events or current[name] != previous.get(name):
+                    updates.append({**status, "new_events": new_events})
+            messages = read_messages(directory / "board", since=since, limit=None)
+            pending = []
+            for message in messages:
+                targets = set(re.findall(r"(?<![\w@])@([a-z0-9][a-z0-9_-]{0,23})(?![\w-])", message["text"]))
+                targets.add(message["to"])
+                pending.extend({"worker": name, "seq": message["seq"]} for name in sorted(targets & current.keys()))
+            self._swarm_cursors[swarm_id] = (messages[-1]["seq"] if messages else since, current)
+            all_done = all(status != "running" for _, status in current.values())
+            if updates or messages or all_done or time.monotonic() >= deadline:
+                return {"swarm_id": swarm_id, "has_new_progress": bool(updates or messages),
+                        "worker_updates": updates, "new_board_messages": messages,
+                        "pending_mentions": pending, "all_done": all_done}
+            time.sleep(min(0.15, max(0, deadline - time.monotonic())))
+
+    def swarm_post(self, *, swarm_id: str, text: str, to: str = "all", kind: str = "update",
+                   wake_target: bool = False) -> dict:
+        if type(wake_target) is not bool:
+            raise ValueError("wake_target must be a boolean")
+        directory, state = self._find_swarm(swarm_id)
+        if to != "all" and not any(worker["name"] == to for worker in state["workers"]):
+            raise ValueError(f"Unknown Worker: {to}")
+        message = post_message(directory / "board", "coordinator", text, to, kind)
+        woken, wake_errors = [], {}
+        if wake_target:
+            with exclusive_lock(directory / ".swarm.lock"):
+                state = _swarm_state(directory)
+                for worker in state["workers"]:
+                    if to not in ("all", worker["name"]) or worker.get("worktree_removed"):
+                        continue
+                    status = self._worker_status(directory, worker)
+                    if status["status"] == "running" or not status.get("session_id"):
+                        continue
+                    sandbox = worker["sandbox"]
+                    extra = [f"sandbox_mode={json.dumps(sandbox)}"]
+                    if sandbox == "workspace-write":
+                        extra.append(f"sandbox_workspace_write.writable_roots={json.dumps([str(directory / 'board')])}")
+                    try:
+                        job = self.resume_job(
+                            session_id=status["session_id"], cwd=worker["cwd"], model=worker["model"],
+                            reasoning_effort=worker["reasoning_effort"], extra_config=extra,
+                            prompt=f"Review coordinator board message #{message['seq']} and act on it.\n\n{text}",
+                            job_root=directory.parent.parent, sandbox_label=sandbox,
+                        )
+                    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                        wake_errors[worker["name"]] = str(exc)
+                        continue
+                    worker.update(job_id=job["job_id"], status=job["status"])
+                    _write_json(directory / "swarm.json", state)
+                    woken.append({"worker": worker["name"], "job_id": job["job_id"]})
+        return {"ok": True, "message": message, "woken": woken, "wake_errors": wake_errors}
+
+    def swarm_merge(self, *, swarm_id: str, workers: list[str] | None = None, dry_run: bool = True) -> dict:
+        directory, _ = self._find_swarm(swarm_id)
+        return merge_swarm_dir(directory, workers, dry_run)
+
+    def swarm_cancel(self, *, swarm_id: str, cleanup_worktrees: bool = True) -> dict:
+        if type(cleanup_worktrees) is not bool:
+            raise ValueError("cleanup_worktrees must be a boolean")
+        directory, _ = self._find_swarm(swarm_id)
+        failures = {}
+        with exclusive_lock(directory / ".swarm.lock"):
+            state = _swarm_state(directory)
+            for worker in state["workers"]:
+                status = self._worker_status(directory, worker)
+                if status["status"] == "running":
+                    if worker["job_id"] not in self._jobs:
+                        failures[worker["name"]] = "The running Worker belongs to another MCP process"
+                        continue
+                    status = self.cancel_job(job_id=worker["job_id"])
+                    if status["exit_code"] is None:
+                        failures[worker["name"]] = "Worker process did not terminate"
+                        continue
+                worker["status"] = status["status"]
+                if cleanup_worktrees and worker.get("branch") and not worker.get("worktree_removed"):
+                    name = worker["name"]
+                    worktree = directory / "worktrees" / name
+                    if not WORKER_NAME.fullmatch(name) or worktree.resolve() != worktree:
+                        failures[name] = "Invalid Worker worktree path"
+                        continue
+                    removed = _git(Path(state["cwd"]), "worktree", "remove", "--force", str(worktree), check=False)
+                    if removed.returncode:
+                        failures[name] = _git_message(removed)
+                        continue
+                    worker["worktree_removed"] = True
+                _write_json(directory / "swarm.json", state)
+        return {"ok": not failures, "swarm_id": swarm_id, "workers": state["workers"], "errors": failures}
 
     def _spawn_job(
         self,
@@ -992,7 +1757,7 @@ class CodexJobManager:
         meta_file = job_dir / "meta.json"
 
         prompt_file.write_text(prompt, encoding="utf-8", newline="\n")
-        started_at = _now_iso()
+        started_at = datetime.datetime.now().astimezone().isoformat(timespec="microseconds")
         header_lines = [
             f"# Codex Job `{job_id}`",
             "",
@@ -1011,6 +1776,14 @@ class CodexJobManager:
         progress_file.write_text("\n".join(header_lines), encoding="utf-8", newline="\n")
 
         base_head = _get_git_head(cwd_path)
+        initial_paths = None
+        git_root = None
+        if base_head:
+            try:
+                git_root = _git_root(cwd_path)
+                initial_paths = set(_status_paths(git_root))
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                LOGGER.warning("Could not capture job baseline: %s", exc)
         events_fh = events_file.open("wb")
         stderr_fh = stderr_file.open("wb")
         try:
@@ -1075,10 +1848,18 @@ class CodexJobManager:
             last_progress_monotonic=now_mono,
             session_id=initial_session_id,
             base_head=base_head,
+            initial_paths=initial_paths,
+            sandbox=sandbox_label,
+            git_root=git_root,
         )
         job.write_meta()
         with self._lock:
             self._jobs[job_id] = job
+        def finalize_when_done() -> None:
+            proc.wait()
+            self._refresh_process_state(job)
+
+        threading.Thread(target=finalize_when_done, daemon=True).start()
         LOGGER.info("Started job %s (mode=%s, pid=%s, cwd=%s)", job_id, mode, proc.pid, cwd_path)
         return job
 
@@ -1095,6 +1876,8 @@ class CodexJobManager:
         ephemeral: bool = False,
         skip_git_repo_check: bool = False,
         extra_config: list[str] | None = None,
+        add_dirs: list[Path] | None = None,
+        job_root: Path | None = None,
     ) -> dict[str, Any]:
         if not isinstance(prompt, str) or not prompt.strip():
             raise ValueError("prompt must be a non-empty string")
@@ -1104,10 +1887,10 @@ class CodexJobManager:
             raise FileNotFoundError(f"report_schema.json not found at {self.schema_path}")
 
         configs = [cfg.strip() for cfg in extra_config or [] if isinstance(cfg, str) and cfg.strip()]
-        selection = _select_job_model(model, reasoning_effort, configs)
+        selection = _select_job_model(model, reasoning_effort, configs, quota_aware=True)
         cwd_path = self._resolve_cwd(cwd)
         base_cmd = _resolve_base_command()
-        job_id, job_dir = self._create_job_dir(cwd_path)
+        job_id, job_dir = self._create_job_dir(cwd_path, job_root)
         report_file = job_dir / "report.json"
 
         cmd: list[str] = [
@@ -1139,6 +1922,8 @@ class CodexJobManager:
             cmd.append("--skip-git-repo-check")
         for cfg in configs:
             cmd.extend(["-c", cfg])
+        for directory in add_dirs or []:
+            cmd.extend(["--add-dir", str(directory)])
         cmd.append("-")
 
         job = self._spawn_job(
@@ -1175,6 +1960,8 @@ class CodexJobManager:
         reasoning_effort: str = "",
         skip_git_repo_check: bool = False,
         extra_config: list[str] | None = None,
+        job_root: Path | None = None,
+        sandbox_label: str = "",
     ) -> dict[str, Any]:
         if not isinstance(session_id, str) or not session_id.strip():
             raise ValueError("session_id must be a non-empty string")
@@ -1187,7 +1974,7 @@ class CodexJobManager:
         selection = _select_job_model(model, reasoning_effort, configs)
         cwd_path = self._resolve_cwd(cwd)
         base_cmd = _resolve_base_command()
-        job_id, job_dir = self._create_job_dir(cwd_path)
+        job_id, job_dir = self._create_job_dir(cwd_path, job_root)
         report_file = job_dir / "report.json"
         sid = session_id.strip()
 
@@ -1225,6 +2012,7 @@ class CodexJobManager:
             report_file=report_file,
             selection=selection,
             initial_session_id=sid,
+            sandbox_label=sandbox_label,
         )
         return {
             "job_id": job.job_id,
@@ -1257,25 +2045,37 @@ class CodexJobManager:
             LOGGER.warning("Failed to append progress.md for %s: %s", job.job_id, exc)
 
     def _refresh_process_state(self, job: JobState) -> bool:
-        """Check whether the subprocess has exited and finalize metadata. Returns True if finished."""
-        if job.status != "running":
+        with self._lock:
+            if job.status != "running":
+                return True
+            rc = job.process.poll()
+            if rc is None:
+                return False
+            self._finish_job(job, "completed" if rc == 0 else "failed", rc)
             return True
-        rc = job.process.poll()
-        if rc is None:
-            return False
-        job.exit_code = rc
-        job.status = "completed" if rc == 0 else "failed"
-        job.finished_at = _now_iso()
+
+    def _finish_job(self, job: JobState, status: str, exit_code: int | None) -> None:
+        job.exit_code = exit_code
+        job.finished_at = datetime.datetime.now().astimezone().isoformat(timespec="microseconds")
         job.finished_monotonic = time.monotonic()
         job.close_handles()
+        try:
+            if not job.session_id:
+                with job.events_file.open(encoding="utf-8", errors="replace") as events:
+                    for line in events:
+                        job.session_id, _ = _parse_codex_event(line)
+                        if job.session_id:
+                            break
+            _save_diff(job)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            job.snapshot_error = str(exc)
+            LOGGER.warning("Could not save diff for %s: %s", job.job_id, exc)
+        job.status = status
         if not job.completion_logged:
-            self._append_progress_lines(
-                job,
-                [f"- [{_now_hms()}] [结束] status={job.status}, exit_code={rc}"],
-            )
+            label = "已取消" if status == "cancelled" else "结束"
+            self._append_progress_lines(job, [f"- [{_now_hms()}] [{label}] status={status}, exit_code={exit_code}"])
             job.completion_logged = True
         job.write_meta()
-        return True
 
     def _drain_events(self, job: JobState, *, include_partial_tail: bool = False) -> list[dict[str, str]]:
         """Read only newly written JSONL lines since `job.events_offset`."""
@@ -1309,8 +2109,9 @@ class CodexJobManager:
         for raw_line in text.splitlines():
             sid, evt = _parse_codex_event(raw_line)
             if sid and not job.session_id:
-                job.session_id = sid
-                job.write_meta()
+                with self._lock:
+                    job.session_id = job.session_id or sid
+                    job.write_meta()
             if evt is not None:
                 new_events.append(evt)
                 progress_lines.append(f"- [{evt['timestamp']}] {evt['summary']}")
@@ -1428,6 +2229,7 @@ class CodexJobManager:
         if job.status != "running":
             payload["exit_code"] = job.exit_code
             payload.update(self._load_report(job))
+            payload.update(_rate_limit_flags(job))
             git_ctx = self._get_git_context(job)
             payload["git_diff_stat"] = git_ctx["git_diff_stat"]
             payload["git_diff_excerpt"] = git_ctx["git_diff_excerpt"]
@@ -1456,6 +2258,7 @@ class CodexJobManager:
             "elapsed_seconds": job.elapsed_seconds(),
             "silent_seconds": job.silent_seconds(),
             "total_events_seen": job.total_events,
+            **job.selection.metadata(),
             "unread_event_bytes": unread_bytes,
             "progress_file": str(job.progress_file),
             "report_file": str(job.report_file),
@@ -1464,6 +2267,7 @@ class CodexJobManager:
         if job.status != "running":
             result["exit_code"] = job.exit_code
             result["finished_at"] = job.finished_at
+            result.update(_rate_limit_flags(job))
             git_ctx = self._get_git_context(job)
             result["git_diff_stat"] = git_ctx["git_diff_stat"]
             result["git_diff_excerpt"] = git_ctx["git_diff_excerpt"]
@@ -1495,6 +2299,10 @@ class CodexJobManager:
         return {"jobs": items, "count": len(items)}
 
     def cancel_job(self, *, job_id: str) -> dict[str, Any]:
+        with self._lock:
+            return self._cancel_job(job_id)
+
+    def _cancel_job(self, job_id: str) -> dict[str, Any]:
         job = self._get_job(job_id)
         was_running = not self._refresh_process_state(job)
         killed_pid: int | None = None
@@ -1509,19 +2317,12 @@ class CodexJobManager:
                     job.process.wait(timeout=2)
                 except Exception:
                     pass
-            job.exit_code = job.process.poll()
-            job.status = "cancelled"
-            job.finished_at = _now_iso()
-            job.finished_monotonic = time.monotonic()
-            job.close_handles()
-            if not job.completion_logged:
-                self._append_progress_lines(
-                    job,
-                    [f"- [{_now_hms()}] [已取消] killed_pid={killed_pid}"],
-                )
-                job.completion_logged = True
-            job.write_meta()
-            LOGGER.info("Cancelled job %s (pid=%s)", job.job_id, killed_pid)
+            exit_code = job.process.poll()
+            if exit_code is not None:
+                self._finish_job(job, "cancelled", exit_code)
+                LOGGER.info("Cancelled job %s (pid=%s)", job.job_id, killed_pid)
+            else:
+                LOGGER.warning("Job %s did not terminate (pid=%s)", job.job_id, killed_pid)
 
         return {
             "job_id": job.job_id,
@@ -1542,7 +2343,7 @@ class CodexJobManager:
                     LOGGER.info("Cleaning up running job %s (pid=%s) on shutdown", job.job_id, job.process.pid)
                     self.cancel_job(job_id=job.job_id)
                 else:
-                    job.close_handles()
+                    self._refresh_process_state(job)
             except Exception as exc:
                 LOGGER.warning("Cleanup error for job %s: %s", job.job_id, exc)
 
@@ -1747,10 +2548,51 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "properties": {
                 "model": {"type": "string", "default": "", "description": "Model slug."},
                 "reasoning_effort": {"type": "string", "default": "", "description": "Supported reasoning effort."},
+                "auto_downgrade": {"type": "boolean", "default": False},
             },
         },
     },
 ]
+
+
+def _tool_definition(name: str, description: str, required: list[str], **properties: dict) -> dict:
+    return {"name": f"codex_{name}", "description": description,
+            "inputSchema": {"type": "object", "properties": properties, "required": required,
+                            "additionalProperties": False}}
+
+
+STRING = {"type": "string"}
+BOOLEAN = {"type": "boolean"}
+WORKSPACE_TOOL_DEFINITIONS = [
+    _tool_definition("rollback", "Preflight or reverse a completed job's saved patch.", ["job_id"],
+                     job_id=STRING, dry_run={**BOOLEAN, "default": True}),
+    _tool_definition("swarm_create", "Start up to six coordinated workers.", ["goal", "cwd", "workers"],
+                     goal=STRING, cwd=STRING, workers={
+                         "type": "array", "minItems": 1, "maxItems": 6,
+                         "items": {"type": "object", "required": ["name", "role", "prompt"],
+                                   "properties": {
+                                       "name": {**STRING, "pattern": "^[a-z0-9][a-z0-9_-]{0,23}$"},
+                                       "role": STRING, "prompt": STRING, "model": STRING,
+                                       "reasoning_effort": STRING,
+                                       "sandbox": {**STRING, "enum": ["workspace-write", "read-only"],
+                                                   "default": "workspace-write"},
+                                   }},
+                     }),
+    _tool_definition("swarm_status", "Read Worker states and recent board messages.", ["swarm_id"], swarm_id=STRING),
+    _tool_definition("swarm_wait", "Poll Worker progress and board messages together.", ["swarm_id"],
+                     swarm_id=STRING, wait_seconds={"type": "number", "default": 20}),
+    _tool_definition("swarm_post", "Post a coordinator message and optionally resume its target.",
+                     ["swarm_id", "text"], swarm_id=STRING, text=STRING, to={**STRING, "default": "all"},
+                     kind={**STRING, "enum": ["update", "contract", "question", "handoff", "blocker"],
+                           "default": "update"}, wake_target={**BOOLEAN, "default": False}),
+    _tool_definition("swarm_merge", "Preflight or merge committed Worker branches.", ["swarm_id"],
+                     swarm_id=STRING, workers={"type": ["array", "null"], "items": STRING},
+                     dry_run={**BOOLEAN, "default": True}),
+    _tool_definition("swarm_cancel", "Stop Worker jobs and optionally remove their worktrees.", ["swarm_id"],
+                     swarm_id=STRING, cleanup_worktrees={**BOOLEAN, "default": True}),
+]
+WORKSPACE_CURSOR = "workspace-tools"
+WORKSPACE_TOOL_NAMES = {tool["name"] for tool in WORKSPACE_TOOL_DEFINITIONS}
 
 
 class StdioMcpServer:
@@ -1834,7 +2676,11 @@ class StdioMcpServer:
 
     def _dispatch_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name == "codex_list_models":
-            return _model_state()[0]
+            info = _model_state()[0]
+            advisory = _quota_advisory()
+            if advisory:
+                info["quota_advisory"] = advisory
+            return info
         if name == "codex_set_defaults":
             return _save_model_prefs(args or {"model": "", "reasoning_effort": ""})
         if name == "codex_start":
@@ -1873,6 +2719,9 @@ class StdioMcpServer:
             return self.manager.list_jobs()
         if name == "codex_cancel":
             return self.manager.cancel_job(job_id=args.get("job_id", ""))
+        if name in WORKSPACE_TOOL_NAMES:
+            handler = getattr(self.manager, name.removeprefix("codex_") if name != "codex_rollback" else "rollback_job")
+            return handler(**args)
         raise LookupError(f"Unknown tool: {name}")
 
     def handle_request(self, msg: Any) -> dict[str, Any] | None:
@@ -1933,7 +2782,7 @@ class StdioMcpServer:
             return {"jsonrpc": "2.0", "id": req_id, "result": {}}
 
         if method == "tools/list":
-            return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOL_DEFINITIONS}}
+            return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": [*TOOL_DEFINITIONS, *WORKSPACE_TOOL_DEFINITIONS]}}
 
         if method == "resources/list":
             return {"jsonrpc": "2.0", "id": req_id, "result": {"resources": []}}
@@ -2032,6 +2881,78 @@ class StdioMcpServer:
             self.manager.cleanup_all()
 
 
+def _sidecar_reply(value: dict) -> None:
+    sys.stdout.buffer.write((json.dumps(value, ensure_ascii=False) + "\n").encode("utf-8"))
+    sys.stdout.buffer.flush()
+
+
+def _sidecar_rework(directory: Path, note: Any) -> None:
+    meta = _read_json_object(directory / "meta.json")
+    session = _string(meta.get("session_id"))
+    if not SAFE_ID.fullmatch(session) or not isinstance(note, str) or not note.strip():
+        _sidecar_reply({"error": "A job session_id and non-empty note are required", "status": 400})
+        return
+    if meta.get("status") == "running":
+        _sidecar_reply({"error": "The original job is still running", "status": 409})
+        return
+    model = _string(meta.get("model"))
+    effort = _string(meta.get("reasoning_effort"))
+    cwd = _string(meta.get("cwd"))
+    if not cwd or (model and not MODEL_SLUG.fullmatch(model)) or (effort and effort not in STANDARD_EFFORTS):
+        _sidecar_reply({"error": "Invalid model, reasoning effort, or working directory", "status": 400})
+        return
+    sandbox = _string(meta.get("sandbox"))
+    command = meta.get("command")
+    if not sandbox and isinstance(command, list):
+        sandbox = next((_string(value) for flag, value in zip(command, command[1:]) if flag in ("-s", "--sandbox")), "")
+    sandbox = sandbox if sandbox in ("read-only", "workspace-write") else "workspace-write"
+    extra = [f"sandbox_mode={json.dumps(sandbox)}"]
+    manager = CodexJobManager()
+    lock = directory.parent / f".rework-{hashlib.sha256(session.encode('utf-8')).hexdigest()}.lock"
+    with exclusive_lock(lock, timeout=0):
+        started = manager.resume_job(
+            session_id=session, cwd=cwd, model=model, reasoning_effort=effort, extra_config=extra,
+            prompt=f"Rework job {directory.name} from the review note below. "
+                   f"Address the requested changes, rerun the relevant checks, and return the structured report.\n\n{note}",
+            job_root=directory.parent, sandbox_label=sandbox,
+        )
+        job_id = started["job_id"]
+        _sidecar_reply({"ok": True, "job_id": job_id, "session_id": session})
+        while manager.wait_job(job_id=job_id, wait_seconds=20, return_on_new_event=False)["status"] == "running":
+            pass
+
+
+def _run_sidecar(operation: str) -> int:
+    try:
+        request = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+        directory = Path(request["directory"])
+        if directory.resolve() != directory or not SAFE_ID.fullmatch(directory.name):
+            raise ValueError("Invalid artifact directory")
+        if operation == "rollback":
+            _sidecar_reply(rollback_job_dir(directory, request.get("dry_run", True)))
+        elif operation == "swarm-merge":
+            _sidecar_reply(merge_swarm_dir(directory, request.get("workers"), request.get("dry_run", True)))
+        elif operation == "swarm-post":
+            state = _swarm_state(directory)
+            target = request.get("to", "all")
+            if target != "all" and not any(worker["name"] == target for worker in state["workers"]):
+                raise ValueError(f"Unknown Worker: {target}")
+            _sidecar_reply({"ok": True, "message": post_message(
+                directory / "board", "coordinator", request.get("text", ""), target, request.get("kind", "update"),
+            )})
+        elif operation == "rework":
+            _sidecar_rework(directory, request.get("note"))
+        else:
+            raise ValueError("Unknown Sidecar operation")
+    except TimeoutError as exc:
+        _sidecar_reply({"error": str(exc), "status": 409})
+    except (KeyError, TypeError, ValueError) as exc:
+        _sidecar_reply({"error": str(exc), "status": 400})
+    except (OSError, subprocess.SubprocessError) as exc:
+        _sidecar_reply({"error": str(exc), "status": 500})
+    return 0
+
+
 def main() -> int:
     if hasattr(sys.stdin, "reconfigure"):
         sys.stdin.reconfigure(encoding="utf-8")
@@ -2039,6 +2960,9 @@ def main() -> int:
         sys.stdout.reconfigure(encoding="utf-8", newline="\n")
     if hasattr(sys.stderr, "reconfigure"):
         sys.stderr.reconfigure(encoding="utf-8")
+
+    if len(sys.argv) == 3 and sys.argv[1] == "--sidecar":
+        return _run_sidecar(sys.argv[2])
 
     manager = CodexJobManager()
     atexit.register(manager.cleanup_all)

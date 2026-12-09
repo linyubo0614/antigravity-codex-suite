@@ -71,3 +71,9 @@ Codex 返回终态（`completed` / `failed` / `cancelled`）后，必须完成�
   - L1 或 L2 不通过时，调用 `codex_resume(session_id, ...)` 指出具体缺陷、文件位置与重测要求。
   - **自动打回返工上限为 2–3 轮**。
   - 达到返工上限，或 `report.status` 为 `"blocked"` / `"needs_clarification"` 时，**立即停止自动循环**，按第 2 节要求先消化转译，再用人话向用户汇总进展、卡点与可选方案，请用户拍板。
+
+## 5. Swarm、安全回滚与额度接管
+
+- 可并行交付的任务用 `codex_swarm_create` 分配独立 Worktree，经留言板确认接口契约，用 `codex_swarm_wait` 聚合进度。合并前先 dry-run 全部目标分支，确认主工作区干净，遇到冲突先交回相关 Worker。
+- 回滚前先核对任务快照并 dry-run，确认后备份当前差异再执行。预检发现冲突时保留现有改动，按冲突文件逐项处理。
+- 收到 `quota_advisory` 时可按推荐强度派单，自动降级仅在偏好启用且本次未锁定强度时生效。终态出现 `rate_limited` 与 `handoff_recommended` 时，带着已有 Diff、进度记录和未完成验收接管。

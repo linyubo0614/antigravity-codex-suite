@@ -2,7 +2,10 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { filterJobs, getJob, getModelsInfo, listJobs, ModelPrefsError, saveModelPrefs } from "./jobs_reader.mjs";
+import {
+  filterJobs, getDiff, getJob, getModelsInfo, getPrSummary, getSwarm, HistoryApiError, listJobs, listSwarms,
+  mergeSwarm, ModelPrefsError, postSwarm, rework, rollback, saveModelPrefs,
+} from "./jobs_reader.mjs";
 
 const self = fileURLToPath(import.meta.url);
 const directory = path.dirname(self);
@@ -25,6 +28,14 @@ const jobs = async (params) => {
 const job = async (params) => await getJob(params?.id) ?? { error: "找不到该任务" };
 const apiRoutes = new Map([
   ["/api/health", health], ["/api/jobs", jobs], ["/api/job", job], ["/api/models", () => getModelsInfo()],
+  ["/api/diff", (input) => getDiff(input?.id)],
+  ["/api/pr-summary", (input) => getPrSummary(input?.id)],
+  ["/api/swarms", async () => ({ swarms: await listSwarms() })],
+  ["/api/swarm", (input) => getSwarm(input?.id)],
+]);
+const mutationRoutes = new Map([
+  ["/api/rollback", rollback], ["/api/rework", rework],
+  ["/api/swarm/post", postSwarm], ["/api/swarm/merge", mergeSwarm],
 ]);
 const maxPrefsBytes = 16 * 1024;
 
@@ -60,6 +71,17 @@ async function readPrefsBody(req) {
     chunks.push(chunk);
   }
   return Buffer.concat(chunks, size);
+}
+
+async function handleMutation(route, input) {
+  try {
+    const result = await mutationRoutes.get(route)(parsePrefsBody(input));
+    return [result.ok === false ? 409 : 200, result];
+  } catch (error) {
+    if (error instanceof HistoryApiError) return [error.status, { error: error.message }];
+    if (error instanceof ModelPrefsError) return [400, { error: error.message }];
+    return [500, { error: "Codex Orchestrator 操作失败" }];
+  }
 }
 
 export function isMainEntryModule(argv1 = process.argv[1]) {
@@ -101,8 +123,20 @@ async function runNative() {
   for (const [route, [file, type]] of staticRoutes) {
     app.api(route, () => new Response(readAsset(file), { contentType: `${type}; charset=utf-8` }), "GET");
   }
-  for (const [route, handler] of apiRoutes) app.api(route, handler, "GET");
+  const nativeJson = (status, payload) => status === 200 ? payload :
+    new Response(JSON.stringify(payload), { status, statusCode: status, contentType: "application/json; charset=utf-8" });
+  for (const [route, handler] of apiRoutes) app.api(route, async (input) => {
+    try {
+      return await handler(input);
+    } catch (error) {
+      if (error instanceof HistoryApiError) return nativeJson(error.status, { error: error.message });
+      throw error;
+    }
+  }, "GET");
   app.api("/api/prefs", (input) => updatePrefs(input)[1], "POST");
+  for (const route of mutationRoutes.keys()) {
+    app.api(route, async (input) => nativeJson(...await handleMutation(route, input)), "POST");
+  }
   watchBackend();
   await app.run();
 }
@@ -128,7 +162,7 @@ export function createStandaloneServer() {
       const url = new URL(req.url, "http://127.0.0.1");
       const route = url.pathname;
       const json = (status, payload) => send(status, "application/json", JSON.stringify(payload));
-      if (req.method === "POST" && route === "/api/prefs") {
+      if (req.method === "POST" && (route === "/api/prefs" || mutationRoutes.has(route))) {
         const body = await readPrefsBody(req);
         if (body === null) {
           req.resume();
@@ -140,10 +174,12 @@ export function createStandaloneServer() {
         } catch {
           return json(400, { error: "Invalid UTF-8 body" });
         }
-        const [status, payload] = updatePrefs(input);
+        const [status, payload] = route === "/api/prefs" ? updatePrefs(input) : await handleMutation(route, input);
         return json(status, payload);
       }
-      if (req.method !== "GET" || route === "/api/prefs") return send(405, "text/plain", "Method not allowed");
+      if (req.method !== "GET" || route === "/api/prefs" || mutationRoutes.has(route)) {
+        return send(405, "text/plain", "Method not allowed");
+      }
       if (pages.includes(route)) return send(200, "text/html", readPage(route));
       if (route === "/preload.js") return send(200, "application/javascript", "");
       if (staticRoutes.has(route)) {
@@ -155,7 +191,10 @@ export function createStandaloneServer() {
         return json(payload.error ? 404 : 200, payload);
       }
       return send(404, "text/plain", "Not found");
-    } catch {
+    } catch (error) {
+      if (error instanceof HistoryApiError) {
+        return send(error.status, "application/json", JSON.stringify({ error: error.message }));
+      }
       return send(500, "application/json", JSON.stringify({ error: "无法加载回放" }));
     }
   });

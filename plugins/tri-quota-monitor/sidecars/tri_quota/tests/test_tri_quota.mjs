@@ -8,9 +8,14 @@
  */
 
 import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+import { getRoiAnalytics } from "../roi_analytics.mjs";
 
 import {
   createAgyQuotaClient,
@@ -659,6 +664,118 @@ test("main: isolates single-source failures without affecting other cards", asyn
   const direct = buildQuotaOverview(null, null, 123);
   assert.equal(direct.cards.length, 3);
   assert.equal(direct.fetchedAtMs, 123);
+});
+
+test("ROI and quota snapshot: aggregates safe job files and serves both runtime APIs", async () => {
+  const home = fs.realpathSync(makeTempDir("tri-quota-roi-"));
+  const root = path.join(home, "orchestrator_jobs");
+  const env = { CODEX_HOME: home };
+  let child;
+  try {
+    assert.equal((await getRoiAnalytics({}, env)).available, false);
+    const date = new Date(Date.now() - 60_000).toISOString();
+    const makeJob = (id, metadata, events = []) => {
+      const directory = path.join(root, id);
+      fs.mkdirSync(directory, { recursive: true });
+      fs.writeFileSync(path.join(directory, "meta.json"), JSON.stringify({
+        started_at: date, duration_seconds: 5, status: "completed", ...metadata,
+      }), "utf8");
+      fs.writeFileSync(path.join(directory, "events.jsonl"), events.map((event) =>
+        JSON.stringify(event)).join("\n"), "utf8");
+      return directory;
+    };
+    makeJob("first", { model: "gpt-first", cwd: "D:\\work\\alpha" }, [
+      { type: "turn.completed", usage: { input_tokens: 10, output_tokens: 2 } },
+    ]);
+    makeJob("retry", { model: "gpt-first", cwd_name: "alpha", status: "failed", session_id: "retry" });
+    makeJob("resumed", { cwd_name: "beta", session_id: "retry" }, [
+      { type: "turn.completed", usage: { input_tokens: 8, output_tokens: 3 } },
+    ]);
+    makeJob("older", { started_at: new Date(Date.now() - 10 * 86_400_000).toISOString() });
+    const auth = path.join(home, "auth.json");
+    fs.writeFileSync(auth, JSON.stringify({ status: "completed", started_at: date }), "utf8");
+    const linked = path.join(root, "hardlinked");
+    fs.mkdirSync(linked);
+    fs.linkSync(auth, path.join(linked, "meta.json"));
+
+    const stats = await getRoiAnalytics({}, { CODEX_HISTORY_JOB_DIRS: `fixtures=${root}` });
+    assert.equal(stats.total_jobs, 3);
+    assert.equal(stats.total_sessions, 2);
+    assert.equal(stats.first_pass_rate, 50);
+    assert.equal(stats.avg_rework_rounds, 0.5);
+    assert.equal(stats.by_model.find((row) => row.model === "default").first_pass_rate, 0);
+    assert.deepEqual(stats.by_project[0], { project: "alpha", jobs: 2, completed: 1, total_tokens: 12 });
+    assert.deepEqual(stats.recent_days, [{ date: date.slice(0, 10), jobs: 3, tokens: 23 }]);
+
+    const appEnv = { ...process.env, ...env, CODEX_HISTORY_JOB_DIRS: "", TRI_QUOTA_NO_LISTEN: "0" };
+    const entry = fileURLToPath(new URL("../main.mjs", import.meta.url));
+    child = spawn(process.execPath, [entry, "--standalone"], {
+      env: appEnv, stdio: ["ignore", "pipe", "inherit"],
+    });
+    const childExited = once(child, "exit");
+    const lines = createInterface({ input: child.stdout });
+    const listing = await Promise.race([once(lines, "line", { signal: AbortSignal.timeout(5_000) }), childExited]);
+    const url = new URL("/api/roi?days=30", listing[0]?.match(/http:\/\/\S+/)?.[0]);
+    const response = await fetch(url, { signal: AbortSignal.timeout(5_000) });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).total_jobs, 4);
+    child.kill();
+    await childExited;
+
+    const runtime = path.join(home, "native");
+    const sdk = path.join(runtime, "node_modules", "sidecar_sdk");
+    fs.mkdirSync(sdk, { recursive: true });
+    for (const file of ["main.mjs", "agy_quota.mjs", "codex_quota.mjs", "roi_analytics.mjs"]) {
+      fs.copyFileSync(path.join(path.dirname(entry), file), path.join(runtime, file));
+    }
+    fs.writeFileSync(path.join(sdk, "package.json"), '{"exports":"./index.mjs"}', "utf8");
+    fs.writeFileSync(path.join(sdk, "index.mjs"), `
+      import assert from "node:assert/strict";
+      export class Response {}
+      export class SidecarApp {
+        page() {}
+        api(route, handler, method) {
+          if (route === "/api/roi") {
+            assert.equal(method, "GET");
+            this.roi = handler;
+          }
+        }
+        async run() {
+          assert.equal((await this.roi({ days: "all" })).total_jobs, 4);
+          assert.equal((await this.roi()).total_jobs, 3);
+        }
+      }`, "utf8");
+    const native = spawnSync(process.execPath, [path.join(runtime, "main.mjs")], {
+      env: { ...appEnv, ANTIGRAVITY_SIDECAR_WEB_PORT: "12345" }, encoding: "utf8", timeout: 5_000,
+    });
+    assert.ifError(native.error);
+    assert.equal(native.status, 0, native.stderr);
+
+    const snapshot = path.join(home, "quota_snapshot.json");
+    const deps = {
+      env, now: () => Date.parse(date), getAgyQuota: async () => ({ ok: false }),
+      getCodexQuota: async () => ({
+        ok: true, stale: true, email: "private@example.com",
+        data: { available: true, fiveHour: { remainingPercent: 0, resetsAt: 1_800_000_000 },
+          weekly: { remainingPercent: 72 }, token: "private" },
+      }),
+    };
+    await handleQuotas({}, deps);
+    const exported = fs.readFileSync(snapshot, "utf8");
+    assert.deepEqual(JSON.parse(exported), {
+      five_hour_remaining_percent: 0, weekly_remaining_percent: 72, five_hour_resets_at: 1_800_000_000,
+      weekly_resets_at: null, stale: true, updated_at: date,
+    });
+    await handleQuotas({}, { ...deps, getCodexQuota: async () => ({ ok: false }) });
+    assert.equal(fs.readFileSync(snapshot, "utf8"), exported);
+  } finally {
+    if (child && child.exitCode === null && child.signalCode === null) {
+      const exit = once(child, "exit");
+      child.kill();
+      await exit;
+    }
+    fs.rmSync(home, { recursive: true, force: true });
+  }
 });
 
 // -----------------------------------------------------------------------------

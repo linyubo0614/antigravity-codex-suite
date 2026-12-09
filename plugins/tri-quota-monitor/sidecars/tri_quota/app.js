@@ -9,6 +9,10 @@
     data: null,
     lastFetchAtMs: 0,
     noticeTimer: null,
+    activeTab: "quota",
+    roiDays: "7",
+    roiAvailable: false,
+    roiData: null,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -248,6 +252,187 @@
     const d = new Date(ms);
     const pad = (n) => String(n).padStart(2, "0");
     return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function formatCompactTokens(n) {
+    const num = Number(n) || 0;
+    if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(2)}M`;
+    if (num >= 1_000) return `${(num / 1_000).toFixed(1)}K`;
+    return String(Math.round(num));
+  }
+
+  function formatDurationShort(sec) {
+    const total = Math.max(0, Math.round(Number(sec) || 0));
+    if (total < 60) return `${total}s`;
+    const mins = Math.floor(total / 60);
+    const rem = total % 60;
+    if (mins < 60) return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`;
+    const hours = Math.floor(mins / 60);
+    return `${hours}h ${mins % 60}m`;
+  }
+
+  function setActiveTab(tab) {
+    state.activeTab = tab === "roi" && state.roiAvailable ? "roi" : "quota";
+    const quotaEl = $("tab-quota");
+    const roiEl = $("tab-roi");
+    if (quotaEl) quotaEl.classList.toggle("hidden", state.activeTab !== "quota");
+    if (roiEl) roiEl.classList.toggle("hidden", state.activeTab !== "roi");
+    for (const btn of document.querySelectorAll(".view-tab")) {
+      const active = btn.getAttribute("data-tab") === state.activeTab;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-selected", String(active));
+    }
+    if (state.activeTab === "roi" && !state.roiData) {
+      void loadRoi(state.roiDays);
+    }
+  }
+
+  function renderRoiDashboard(data) {
+    const body = $("roi-body");
+    if (!body) return;
+    if (!data || !data.available) {
+      body.innerHTML = `<div class="roi-empty">所选周期内暂无 Codex 编排任务记录，可切换至「全部」查看历史统计。</div>`;
+      return;
+    }
+    const totalTokens = (Number(data.total_input_tokens) || 0) + (Number(data.total_output_tokens) || 0);
+    const passRate = data.first_pass_rate == null ? "--" : `${data.first_pass_rate}%`;
+    const passLevel = data.first_pass_rate == null ? "na" : data.first_pass_rate >= 75 ? "good" : data.first_pass_rate >= 50 ? "warn" : "crit";
+
+    const kpis = `
+      <div class="roi-kpis">
+        <article class="roi-kpi">
+          <div class="roi-kpi-label">总派单数</div>
+          <div class="roi-kpi-val mono">${esc(String(data.total_jobs))}</div>
+          <div class="roi-kpi-sub">${esc(String(data.total_sessions))} 次会话 · 完成 ${esc(String(data.completed_jobs ?? 0))}</div>
+        </article>
+        <article class="roi-kpi">
+          <div class="roi-kpi-label">一次验收通过率</div>
+          <div class="roi-kpi-val mono" data-level="${esc(passLevel)}">${esc(passRate)}</div>
+          <div class="roi-kpi-sub">单轮即完成且无返工占比</div>
+        </article>
+        <article class="roi-kpi">
+          <div class="roi-kpi-label">平均返工轮次</div>
+          <div class="roi-kpi-val mono">${esc(String(data.avg_rework_rounds ?? 0))}</div>
+          <div class="roi-kpi-sub">单次均值 ${esc(formatDurationShort(data.avg_duration_seconds))}</div>
+        </article>
+        <article class="roi-kpi">
+          <div class="roi-kpi-label">累计 Token</div>
+          <div class="roi-kpi-val mono">${esc(formatCompactTokens(totalTokens))}</div>
+          <div class="roi-kpi-sub mono">入 ${esc(formatCompactTokens(data.total_input_tokens))} / 出 ${esc(formatCompactTokens(data.total_output_tokens))}</div>
+        </article>
+      </div>
+    `;
+
+    const modelRows = (data.by_model || []).map((m) => `
+      <tr>
+        <td><strong class="mono">${esc(m.model)}</strong></td>
+        <td class="mono">${esc(String(m.jobs))}</td>
+        <td class="mono">${m.first_pass_rate == null ? "--" : `${esc(String(m.first_pass_rate))}%`}</td>
+        <td class="mono">${esc(formatDurationShort(m.avg_duration_seconds))}</td>
+        <td class="mono">${esc(formatCompactTokens((m.input_tokens || 0) + (m.output_tokens || 0)))}</td>
+      </tr>
+    `).join("");
+
+    const maxProjJobs = Math.max(1, ...(data.by_project || []).map((p) => Number(p.jobs) || 0));
+    const projItems = (data.by_project || []).map((p) => {
+      const pct = Math.max(6, Math.round(((Number(p.jobs) || 0) / maxProjJobs) * 100));
+      return `
+        <div class="roi-bar-row">
+          <div class="roi-bar-head">
+            <span class="roi-bar-name" title="${esc(p.project)}">${esc(p.project)}</span>
+            <span class="roi-bar-meta mono">${esc(String(p.jobs))} 次 · ${esc(formatCompactTokens(p.total_tokens))}</span>
+          </div>
+          <div class="roi-bar-track"><div class="roi-bar-fill" style="width:${pct}%"></div></div>
+        </div>
+      `;
+    }).join("");
+
+    const days = (data.recent_days || []).slice(-14);
+    const maxDayJobs = Math.max(1, ...days.map((d) => Number(d.jobs) || 0));
+    const sparkBars = days.length ? `
+      <div class="roi-card roi-trend-card">
+        <div class="roi-card-head"><h3>每日派单趋势</h3><span class="roi-card-sub mono">最近 ${esc(String(days.length))} 个活跃日</span></div>
+        <div class="roi-spark">
+          ${days.map((d) => {
+            const h = Math.max(12, Math.round(((Number(d.jobs) || 0) / maxDayJobs) * 100));
+            return `<div class="roi-spark-col" title="${esc(d.date)} · ${esc(String(d.jobs))} 次 · ${esc(formatCompactTokens(d.tokens))} tokens">
+              <div class="roi-spark-bar" style="height:${h}%"></div>
+              <span class="roi-spark-lbl mono">${esc(d.date.slice(5))}</span>
+            </div>`;
+          }).join("")}
+        </div>
+      </div>
+    ` : "";
+
+    body.innerHTML = `
+      ${kpis}
+      <div class="roi-grid">
+        <section class="roi-card">
+          <div class="roi-card-head"><h3>各模型效率对比</h3><span class="roi-card-sub">按任务数排序</span></div>
+          <div class="roi-table-wrap">
+            <table class="roi-table">
+              <thead><tr><th>模型</th><th>派单</th><th>一次通过</th><th>均耗时</th><th>Token</th></tr></thead>
+              <tbody>${modelRows || '<tr><td colspan="5" class="roi-empty-cell">暂无数据</td></tr>'}</tbody>
+            </table>
+          </div>
+        </section>
+        <section class="roi-card">
+          <div class="roi-card-head"><h3>项目投入分布</h3><span class="roi-card-sub">Top 10</span></div>
+          <div class="roi-bars">${projItems || '<div class="roi-empty-cell">暂无数据</div>'}</div>
+        </section>
+      </div>
+      ${sparkBars}
+    `;
+  }
+
+  function buildRoiSummaryText(data) {
+    if (!data || !data.available) return "";
+    const rangeLabel = data.days === "all" ? "全部历史" : `近 ${data.days} 天`;
+    const totalTokens = (Number(data.total_input_tokens) || 0) + (Number(data.total_output_tokens) || 0);
+    const topModels = (data.by_model || []).slice(0, 3)
+      .map((m) => `- ${m.model}: ${m.jobs} 次（一次通过率 ${m.first_pass_rate}%，均耗时 ${formatDurationShort(m.avg_duration_seconds)}）`)
+      .join("\n");
+    return [
+      `## AI 工程效率账单（${rangeLabel}）`,
+      `- 总派单：${data.total_jobs} 次（${data.total_sessions} 个会话）`,
+      `- 一次验收通过率：${data.first_pass_rate}% · 平均返工：${data.avg_rework_rounds} 轮`,
+      `- 累计耗时：${formatDurationShort(data.total_duration_seconds)} · 累计 Token：${formatCompactTokens(totalTokens)}`,
+      topModels ? `\n### 模型对比\n${topModels}` : "",
+    ].filter(Boolean).join("\n");
+  }
+
+  async function loadRoi(days = state.roiDays, { probeAllFallback = false } = {}) {
+    state.roiDays = days;
+    for (const btn of document.querySelectorAll(".roi-range-btn")) {
+      btn.classList.toggle("is-active", btn.getAttribute("data-days") === days);
+    }
+    try {
+      const fetchImpl = window.sidecar?.fetch ? window.sidecar.fetch.bind(window.sidecar) : fetch;
+      const resp = await fetchImpl(`/api/roi?days=${encodeURIComponent(days)}`, { cache: "no-store" });
+      if (!resp.ok) return;
+      let payload = await resp.json();
+      if (probeAllFallback && !payload.available && days !== "all") {
+        const allResp = await fetchImpl("/api/roi?days=all", { cache: "no-store" });
+        if (allResp.ok) {
+          const allPayload = await allResp.json();
+          if (allPayload.available) {
+            state.roiAvailable = true;
+            state.roiDays = "all";
+            payload = allPayload;
+            for (const btn of document.querySelectorAll(".roi-range-btn")) {
+              btn.classList.toggle("is-active", btn.getAttribute("data-days") === "all");
+            }
+          }
+        }
+      }
+      if (payload.available) state.roiAvailable = true;
+      const tabsEl = $("view-tabs");
+      if (tabsEl) tabsEl.classList.toggle("hidden", !state.roiAvailable);
+      state.roiData = payload;
+      if (state.roiAvailable) renderRoiDashboard(payload);
+    } catch {
+      // Optional analytics stay silently hidden when unavailable.
+    }
   }
 
   function buildRingSvg(remainingPercent, level) {
@@ -549,6 +734,39 @@
     if (refreshBtn) {
       refreshBtn.addEventListener("click", () => {
         loadQuotas({ force: true, source: "all", silent: false });
+        if (state.roiAvailable || state.activeTab === "roi") {
+          void loadRoi(state.roiDays);
+        }
+      });
+    }
+
+    const tabs = $("view-tabs");
+    if (tabs) {
+      tabs.addEventListener("click", (ev) => {
+        const btn = ev.target?.closest?.("[data-tab]");
+        if (!btn) return;
+        setActiveTab(btn.getAttribute("data-tab"));
+      });
+    }
+
+    const roiSection = $("tab-roi");
+    if (roiSection) {
+      roiSection.addEventListener("click", async (ev) => {
+        const rangeBtn = ev.target?.closest?.("[data-days]");
+        if (rangeBtn) {
+          void loadRoi(rangeBtn.getAttribute("data-days") || "7");
+          return;
+        }
+        if (ev.target?.closest?.("#roi-copy-btn")) {
+          const summary = buildRoiSummaryText(state.roiData);
+          if (!summary) return;
+          try {
+            await navigator.clipboard.writeText(summary);
+            showNotice("效率账单摘要已复制到剪贴板。", false, 2800);
+          } catch {
+            showNotice("复制失败，请检查剪贴板权限。", true, 3000);
+          }
+        }
       });
     }
 
@@ -587,4 +805,5 @@
   initThemeSync();
   bindEvents();
   loadQuotas({ force: false, source: "all", silent: false });
+  void loadRoi("7", { probeAllFallback: true });
 })();

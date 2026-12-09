@@ -10,7 +10,7 @@
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero%20%28Stdlib%20Only%29-0969da.svg)](#系统架构)
 [![Antigravity](https://img.shields.io/badge/Google%20Antigravity-MCP%20%2B%20Native%20Sidecar-f97316.svg)](#组件一览两个插件充分解耦按需可选)
 [![Codex CLI](https://img.shields.io/badge/OpenAI%20Codex-0.154%2B%20Verified-10a37f.svg)](#前置要求)
-[![Tests](https://img.shields.io/badge/Tests-68%20Passing-2ea44f.svg)](#本地开发与测试)
+[![Tests](https://img.shields.io/badge/Tests-76%20Passing-2ea44f.svg)](#本地开发与测试)
 
 [核心理念](#为什么需要这套组合11--2-的双模型互补) · [实机效果](#实机效果预览) · [Agent 一键安装](#方式一让-antigravity-agent-帮你一键安装推荐) · [命令行安装](#方式二手动命令行安装) · [日常口令](#日常使用口令速查) · [常见问题](#常见问题与排错)
 
@@ -33,7 +33,9 @@
 | **过程黑盒与看懂改动** | 切窗口看满屏英文日志，或 AI 原样复读干瘪 JSON 总结 | **增量人话播报 + 读懂 Diff 讲解**：只在有新进展时播报 1–2 句，完工后读真实 `git diff` 用人话讲清原理与风险 |
 | **额度均衡利用** | 全部交给 GPT 很快撞冷却；全部交给 Gemini 复杂活不放心 | **口令优先 + 复杂任务主动问询**：常规活 Gemini 直接干，喊一声“交给 GPT”秒派单，复杂/关键活自动弹窗问你拍板 |
 | **GPT 模型与推理强度切换** | 派单只能写死默认模型，想换模型或调推理强度得手动改配置文件 | **双通道自由选模型**：在「Codex 对话」顶栏下拉框一键选模型与推理强度，或直接口令指定；动态读本地账号可用模型，**不改 `config.toml`** |
-| **多模型额度监控** | Gemini、Claude/GPT、Codex 额度散落各处，切来切去 | **三模型同屏并列**：原生 Sidecar 实时展示三组模型的每周与 5 小时剩余额度及重置倒计时 |
+| **多 Worker 并行与同伴互通** | 单线程派单效率受限，多 AI 并行容易互相踩文件 | **Codex Swarm 团队协作**：1 个 Gemini 同时指挥多个 Codex 在独立 Git Worktree 并发施工，内置共享留言板实时互通契约，合并前自动累计冲突预检 |
+| **安全验收与一键后悔药** | 怕 AI 改乱代码难回滚，看完改动还得切终端查 Diff | **可视化 Diff 工作台 + 严格安全回滚**：交付卡片内嵌红绿 Diff 与 L1 验收清单，回滚前自动留补丁备份并拦截覆盖用户手改代码，支持批注返工与一键复制 PR 描述 |
+| **额度监控与效率复盘** | Gemini、Claude/GPT、Codex 额度散落各处，低额度撞限流卡死 | **三模型额度 + 低额降级 + ROI 账单**：同屏看三模型余量与重置倒计时，低额自动降级推理强度与限流接管，内置本地零隐私风险的效率与模型性价比账单 |
 
 > [!TIP]
 > **相辅相成的闭环**：Gemini 负责把你的自然语言翻译成“GPT 最爱吃的高质量工程任务书”，Codex 负责以严谨的工程态度把代码与测试做到位，最后再由 Gemini 验收真实改动并用自然中文讲给你听——**兼具 Gemini 的可沟通性与 GPT 的严谨性**。
@@ -73,8 +75,8 @@
 
 | 可选插件 | 能力说明 | 挂载形态 | 依赖外部包 |
 | :--- | :--- | :--- | :---: |
-| **`codex-orchestrator`** | 异步 Stdio MCP 桥接（`codex_start` / `codex_wait` / `codex_resume` / `codex_cancel` / `codex_list_models` / `codex_set_defaults`）+ 口令路由与“反复读机”讲解规则 + 可选 **「Codex 对话」面板**（安全 Markdown 回放 + 顶栏模型/推理强度切换） | 全局 MCP + 全局规则 + 左侧栏/右侧辅助栏 Sidecar | 0（纯 Python / Node 标准库） |
-| **`tri-quota-monitor`** | 同屏并列展示 **Gemini**、**Claude & GPT（Antigravity 内置）**、**Codex / GPT（本机 ChatGPT 订阅）** 三组每周与 5 小时额度 | 左侧栏/右侧辅助栏原生 Sidecar（**0 MCP 工具污染**） | 0（纯 Node 标准库） |
+| **`codex-orchestrator`** | 异步 Stdio MCP 桥接（15 个工具：单任务调度、模型管理、`codex_rollback` 安全回滚、`codex_swarm_*` 多 Worker 协作与留言板、低额自动降级与限流接管）+ **「Codex 对话」工作台**（Markdown 回放、红绿 Diff、一键安全回滚、批注返工、PR 摘要、Swarm 多泳道看板与实时留言板） | 全局 MCP + 全局规则 + 左侧栏/右侧辅助栏 Sidecar | 0（纯 Python / Node 标准库） |
+| **`tri-quota-monitor`** | 同屏并列展示 **Gemini**、**Claude & GPT（Antigravity 内置）**、**Codex / GPT（本机 ChatGPT 订阅）** 三组每周与 5 小时额度 + 可选 **「效率账单」ROI 统计页**（无编排器数据时自动隐藏，保持 100% 解耦） | 左侧栏/右侧辅助栏原生 Sidecar（**0 MCP 工具污染**） | 0（纯 Node 标准库） |
 
 ---
 
@@ -131,7 +133,21 @@
 
 ---
 
-### 方式二：手动命令行安装
+### 方式二：一行免 Clone 安装（Windows / macOS / Linux）
+
+**Windows PowerShell：**
+```powershell
+irm https://raw.githubusercontent.com/linyubo0614/antigravity-codex-suite/main/scripts/install.ps1 | iex
+```
+
+**macOS / Linux Bash：**
+```bash
+curl -fsSL https://raw.githubusercontent.com/linyubo0614/antigravity-codex-suite/main/scripts/install.sh | bash
+```
+
+> 装完自动运行 `doctor.py` 做 7 项环境体检（检测 Python/Node/Git/Codex 版本、PowerShell 7 编码提示、插件重名备份冲突等）；如需一键自动移出冲突备份目录，执行 `python scripts/doctor.py --fix`。
+
+### 方式三：手动克隆与按需安装
 
 ```bash
 git clone https://github.com/linyubo0614/antigravity-codex-suite.git
@@ -183,6 +199,8 @@ python scripts/install.py --uninstall all
 | “**让 GPT 帮我查一下 / 审查一下**这个仓库有没有隐患” | 自动以 `sandbox="read-only"` 派发只读任务（即使在空白非 Git 对话也能直接跑通） |
 | “**看看有哪些 GPT 模型**” / “**以后默认用 `gpt-6.2-astra` 高推理**” | 调用 `codex_list_models` / `codex_set_defaults` 查询或落盘共享默认偏好，与「Codex 对话」面板顶栏下拉框双向同步（不改动 `config.toml`） |
 | “**这次用 `gpt-6.2-sol` `ultra` 让 Codex 深度排查**” | 按 **本次口令 > 面板/共享偏好 > Codex `config.toml`** 三级优先级仅对本次任务生效，并在回放顶部标记实际模型与强度 |
+| “**起一个 Codex Swarm 团队**：一个改后端、一个补单测，互相通气” | 调 `codex_swarm_create` 在独立 Git Worktree 并发拉起多个 Codex，共享留言板实时互通契约，完工后冲突预检并安全合并 |
+| “**把刚才那次任务安全回滚**” / 在面板点「一键安全回滚」 | 严格安全预检是否会覆盖后续手改代码，自动备份当前补丁后反向还原，有冲突立即拦截绝不误删 |
 | 需要临时锁定“绝不让 Gemini 改业务代码” | 设置环境变量 `ENFORCE_ORCHESTRATOR_STRICT=1` 或在工作区根目录新建 `.codex/strict_mode.lock` 启用严格写保护 Hook |
 
 ---
@@ -248,20 +266,23 @@ OpenAI 已在 Codex `0.154.0` 起移除这两个旧接口。本项目原生适�
 ## 本地开发与测试
 
 ```bash
-# 1. 统一安装器与便携打包测试（11 tests）
+# 1. 统一安装器与 Doctor 自检测试（12 tests）
 python -m unittest discover -s scripts/tests -v
 
-# 2. 异步 MCP 桥接与模型选择测试（15 tests）
+# 2. 异步 MCP 桥接、安全回滚与 Swarm 测试（18 tests）
 python -m unittest discover -s .agents/plugins/codex-orchestrator/tests -v
 
 # 3. 可选严格写保护 Hook 测试（13 tests）
 python -m unittest discover -s .agents/tests -v
 
-# 4. 「Codex 对话」Sidecar 前后端测试（19 tests）
+# 4. 「Codex 对话」Sidecar 工作台与 Swarm 前后端测试（22 tests）
 node codex-history-ui/sidecars/codex_history/tests/test_codex_history.mjs
 
-# 5. 「三模型额度」Sidecar 单元测试（10 tests）
+# 5. 「三模型额度」与 ROI 账单 Sidecar 测试（11 tests）
 node plugins/tri-quota-monitor/sidecars/tri_quota/tests/test_tri_quota.mjs
+
+# 6. 本机 7 项环境体检（加 --fix 可自动移出冲突插件备份目录）
+python scripts/doctor.py
 ```
 
 ---

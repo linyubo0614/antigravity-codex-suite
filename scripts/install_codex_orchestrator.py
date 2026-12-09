@@ -199,6 +199,9 @@ def build_plan(args: argparse.Namespace, root: Path) -> dict[Path, str]:
         skill = Path("skills", PLUGIN, "SKILL.md")
         plan.update({dest / file: text for file, text in shared.items()})
         plan[dest / server] = portable_server(read_text(workspace / server))
+        swarm_board = Path("server", "swarm_board.py")
+        if (workspace / swarm_board).is_file():
+            plan[dest / swarm_board] = read_text(workspace / swarm_board)
         plan[dest / schema] = read_text(workspace / schema)
         plan[dest / skill] = portable_skill(read_text(workspace / skill))
         plan[dest / "rules" / "AGENTS.md"] = GLOBAL_RULES

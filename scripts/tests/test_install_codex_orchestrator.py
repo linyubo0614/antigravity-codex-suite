@@ -33,7 +33,8 @@ class TestInstallCodexOrchestrator(unittest.TestCase):
         shutil.copytree(REPO / "codex-history-ui", self.checkout / "codex-history-ui")
         for file in (
             Path("plugin.json"), Path("mcp_config.json"), Path("server", "codex_async_mcp.py"),
-            Path("server", "report_schema.json"), Path("skills", "codex-orchestrator", "SKILL.md"),
+            Path("server", "swarm_board.py"), Path("server", "report_schema.json"),
+            Path("skills", "codex-orchestrator", "SKILL.md"),
         ):
             target = self.plugin / file
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -113,7 +114,8 @@ class TestInstallCodexOrchestrator(unittest.TestCase):
         self.assertEqual(Path(config["env"]["CODEX_JOBS_ROOT"]), Path.home() / ".codex" / "orchestrator_jobs")
         files = (
             "assets/logo.svg", "sidecars/codex_history/main.mjs", "server/codex_async_mcp.py",
-            "server/report_schema.json", "rules/AGENTS.md", "skills/codex-orchestrator/SKILL.md",
+            "server/swarm_board.py", "server/report_schema.json", "rules/AGENTS.md",
+            "skills/codex-orchestrator/SKILL.md",
         )
         for name in files:
             self.assertTrue((self.dest / name).is_file(), name)

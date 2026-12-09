@@ -32,6 +32,7 @@ QUOTA_RUNTIME_FILES = (
     "sidecars/tri_quota/main.mjs",
     "sidecars/tri_quota/agy_quota.mjs",
     "sidecars/tri_quota/codex_quota.mjs",
+    "sidecars/tri_quota/roi_analytics.mjs",
     "sidecars/tri_quota/index.html",
     "sidecars/tri_quota/app.js",
     "sidecars/tri_quota/styles.css",
@@ -236,6 +237,8 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PLUGIN",
         help="Safely uninstall installer-owned files for specific plugin(s) or 'all'.",
     )
+    mode.add_argument("--doctor", action="store_true", help="Check the runtime and global plugins.")
+    parser.add_argument("--fix", action="store_true", help="Run doctor and move duplicate plugin backups.")
     parser.add_argument(
         "--target",
         choices=("global", "workspace"),
@@ -282,6 +285,14 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.doctor or args.fix:
+        if args.all or args.only or args.uninstall:
+            parser.error("--fix cannot be combined with an install or uninstall mode")
+        if args.fix and args.dry_run:
+            parser.error("--fix cannot be combined with --dry-run")
+        from doctor import run_doctor
+
+        return run_doctor(fix=args.fix, plugins_dir=args.plugins_dir, codex_exe=args.codex_exe)
     if args.target == "workspace":
         if args.uninstall:
             parser.error("--uninstall only applies to --target global")

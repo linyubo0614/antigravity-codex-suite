@@ -469,6 +469,13 @@ class TestCodexAsyncMcpServer(unittest.TestCase):
                         "codex_cancel",
                         "codex_list_models",
                         "codex_set_defaults",
+                        "codex_rollback",
+                        "codex_swarm_create",
+                        "codex_swarm_status",
+                        "codex_swarm_wait",
+                        "codex_swarm_post",
+                        "codex_swarm_merge",
+                        "codex_swarm_cancel",
                     },
                 )
             finally:

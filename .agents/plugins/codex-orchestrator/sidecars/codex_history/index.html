@@ -11,7 +11,14 @@
 </head>
 <body data-view="global">
   <header class="topbar">
-    <div class="brand"><img src="/logo.svg" alt="" width="23" height="23"><h1>Codex 对话</h1></div>
+    <div class="brand">
+      <img src="/logo.svg" alt="" width="23" height="23">
+      <h1>Codex 对话</h1>
+      <nav class="mode-tabs" role="tablist" aria-label="面板视图">
+        <button type="button" class="mode-tab" data-mode="jobs" role="tab" aria-selected="true">对话回放</button>
+        <button type="button" class="mode-tab" data-mode="swarms" role="tab" aria-selected="false">Swarm 团队 <span id="swarm-count" class="tab-count" hidden>0</span></button>
+      </nav>
+    </div>
     <div class="top-actions">
       <div class="model-controls" role="group" aria-label="默认 Codex 模型设置">
         <select id="model-select" aria-label="默认模型" title="派发新任务时默认使用的 Codex 模型" disabled>
@@ -20,11 +27,16 @@
         <select id="effort-select" aria-label="推理强度" title="派发新任务时默认使用的推理强度" disabled>
           <option value="">跟随默认</option>
         </select>
+        <label class="downgrade-toggle" title="5 小时余量低于 15% 或周余量低于 10% 时自动降级推理强度">
+          <input type="checkbox" id="auto-downgrade" disabled>
+          <span>低额降级</span>
+        </label>
       </div>
       <span id="live" class="live" hidden>任务运行中</span>
       <button id="refresh" type="button">刷新</button>
     </div>
   </header>
+  <div id="quota-banner" class="quota-banner" role="status" hidden></div>
   <div id="notice" class="notice" role="status" hidden></div>
   <nav class="mobile-nav" aria-label="面板">
     <button id="show-list" type="button" aria-pressed="true">任务列表</button>

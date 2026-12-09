@@ -651,3 +651,164 @@ test("renders topbar model/effort selectors, persists changes via /api/prefs, an
   assert.equal(modelSelect.value, "");
   assert.match(notice.textContent, /已恢复跟随 Codex 默认配置/);
 });
+
+async function workspaceApi(t, name) {
+  const root = path.join(fixture, name);
+  const cwd = path.join(root, "repo");
+  const jobs = path.join(root, "jobs");
+  const home = path.join(root, "codex");
+  await Promise.all([cwd, jobs, home].map((directory) => mkdir(directory, { recursive: true })));
+  const git = (...args) => {
+    const result = spawnSync("git", args, { cwd, encoding: "utf8" });
+    assert.equal(result.status, 0, result.error?.message || result.stderr);
+    return result.stdout.trim();
+  };
+  git("init", "--quiet");
+  git("config", "user.name", "Sidecar Test");
+  git("config", "user.email", "sidecar@example.test");
+  git("config", "core.autocrlf", "false");
+  await writeFile(path.join(cwd, "tracked.txt"), "before\n", "utf8");
+  git("add", "tracked.txt");
+  const head = git("commit-tree", git("write-tree"), "-m", "Fixture");
+  git("update-ref", "HEAD", head);
+  const replacements = { CODEX_HISTORY_JOB_DIRS: jobs, CODEX_HISTORY_EXTRA_DIRS: "", CODEX_HOME: home,
+    CODEX_ORCHESTRATOR_SERVER: fileURLToPath(new URL("../../../../.agents/plugins/codex-orchestrator/server/codex_async_mcp.py", import.meta.url)) };
+  const previous = Object.fromEntries(Object.keys(replacements).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, replacements);
+  const server = createStandaloneServer();
+  await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const request = async (route, body, status = 200) => {
+    const response = await fetch(base + route, body === undefined ? {} : {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    const value = await response.json();
+    assert.equal(response.status, status, JSON.stringify(value));
+    return value;
+  };
+  return { root, cwd, jobs, home, git, head, request };
+}
+
+test("rework creates a saved diff and PR summary, and rollback rejects subsequent user edits", async (t) => {
+  const { root, cwd, jobs, head, git, request } = await workspaceApi(t, "workbench");
+  const seed = "workbench-seed";
+  const report = { ...reportFixture, changed_files: ["tracked.txt", "new.txt"], commands_run: ["node --test"] };
+  await writeJob(jobs, seed, {
+    "meta.json": JSON.stringify({ status: "completed", cwd, base_head: head, exit_code: 0,
+      session_id: "review-session", model: "gpt-review", reasoning_effort: "high" }),
+    "prompt.txt": "Seed task",
+    "report.json": JSON.stringify(report),
+  });
+  await request("/api/rework", { job_id: seed, note: "   " }, 400);
+  const fake = path.join(root, "resume.py");
+  const reportFile = path.join(root, "fixture-report.json");
+  await writeFile(reportFile, JSON.stringify(report), "utf8");
+  await writeFile(fake, [
+    "import sys",
+    "from pathlib import Path",
+    "sys.stdin.buffer.read()",
+    "Path('tracked.txt').write_bytes(b'after\\n')",
+    "Path('new.txt').write_bytes(b'new\\n')",
+    "Path(sys.argv[sys.argv.index('-o') + 1]).write_bytes(Path(__file__).with_name('fixture-report.json').read_bytes())",
+    "",
+  ].join("\n"), "utf8");
+  const runner = process.env.CODEX_RUNNER_CMD;
+  process.env.CODEX_RUNNER_CMD = JSON.stringify(["python", "-u", fake]);
+  t.after(() => {
+    if (runner === undefined) delete process.env.CODEX_RUNNER_CMD;
+    else process.env.CODEX_RUNNER_CMD = runner;
+  });
+  const started = await request("/api/rework", { job_id: seed, note: "请修正边界条件" });
+  assert.equal(started.session_id, "review-session");
+  const id = started.job_id;
+  let job;
+  for (let attempt = 0; attempt < 80; attempt++) {
+    job = await request(`/api/job?id=${id}`);
+    if (job.meta?.status === "completed" && job.summary.status === "completed") break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.equal(job.summary.status, "completed");
+  assert.equal(job.summary.model, "gpt-review");
+  assert.match(job.prompt, /请修正边界条件/);
+  const diff = await request(`/api/diff?id=${id}`);
+  assert.equal(diff.base_head, head);
+  assert.match(diff.diff_text, /\+after/);
+  assert.deepEqual(diff.untracked_files, ["new.txt"]);
+  assert.deepEqual(diff.l1_checks, { exit_ok: true, report_valid: true, test_passed: true, has_commands: true });
+  assert.equal(diff.can_rollback, true);
+  const summary = await request(`/api/pr-summary?id=${id}`);
+  for (const line of ["gpt-review", "tracked.txt", "node --test", "Diff 概览"]) {
+    assert.ok(summary.markdown.includes(line), summary.markdown);
+  }
+  assert.equal((await request("/api/rollback", { job_id: id })).can_rollback, true);
+  await request("/api/rollback", { job_id: id, dry_run: false }, 400);
+  await writeFile(path.join(cwd, "tracked.txt"), "after\nuser hand edit\n", "utf8");
+  const rejected = await request("/api/rollback", { job_id: id, dry_run: false, confirm: true }, 409);
+  assert.deepEqual(rejected.conflicts, ["tracked.txt"]);
+  assert.match(await readFile(path.join(cwd, "tracked.txt"), "utf8"), /user hand edit/);
+  assert.equal(git("rev-parse", "HEAD"), head);
+  await writeFile(path.join(cwd, "tracked.txt"), "after\n", "utf8");
+  assert.equal((await request("/api/rollback", { job_id: id, dry_run: false, confirm: true })).ok, true);
+  assert.equal(await readFile(path.join(cwd, "tracked.txt"), "utf8"), "before\n");
+  await assert.rejects(readFile(path.join(cwd, "new.txt")), { code: "ENOENT" });
+  assert.match(await readFile(path.join(jobs, id, "pre_rollback_backup.patch"), "utf8"), /\+after/);
+  await writeFile(path.join(cwd, "tracked.txt"), "审".repeat(80000) + "\n", "utf8");
+  const fallback = await request(`/api/diff?id=${seed}`);
+  assert.equal(fallback.available, true);
+  assert.equal(fallback.can_rollback, false);
+  assert.equal(fallback.truncated, true);
+  assert.ok(Buffer.byteLength(fallback.diff_text, "utf8") <= 200 * 1024);
+  assert.ok(!fallback.diff_text.includes("\ufffd"));
+});
+
+test("lists Swarms, reads Worker metadata, and posts coordinator messages through the shared board", async (t) => {
+  const { cwd, jobs, head, request } = await workspaceApi(t, "swarm-api");
+  const swarm = "demo-swarm";
+  const directory = path.join(jobs, "swarms", swarm);
+  await mkdir(path.join(directory, "board"), { recursive: true });
+  await writeFile(path.join(directory, "swarm.json"), JSON.stringify({
+    swarm_id: swarm, cwd, base_head: head, goal: "检验协作", workers: [
+      { name: "reviewer", job_id: "worker-job", branch: null, status: "running" },
+    ],
+  }), "utf8");
+  await writeJob(jobs, "worker-job", {
+    "meta.json": JSON.stringify({ status: "completed", cwd }),
+    "events.jsonl": JSON.stringify({ type: "turn.completed", usage: { input_tokens: 23 } }) + "\n",
+    "diff_stat.json": JSON.stringify({ diff_stat: "Worker diff", files: [{ path: "tracked.txt" }] }),
+  });
+  const listed = await request("/api/swarms");
+  assert.deepEqual(listed.swarms.map(({ swarm_id, running_workers }) => [swarm_id, running_workers]), [[swarm, 0]]);
+  await request("/api/rework", { job_id: "worker-job", note: "复查" }, 400);
+  const posted = await request("/api/swarm/post", { swarm_id: swarm, text: "交接给 @reviewer", to: "reviewer" });
+  assert.equal(posted.message.from, "coordinator");
+  const state = await request(`/api/swarm?id=${swarm}`);
+  assert.equal(state.workers[0].token_usage.input_tokens, 23);
+  assert.equal(state.workers[0].diff_stat, "Worker diff");
+  assert.deepEqual(state.board_messages, [posted.message]);
+  assert.equal((await request("/api/swarm/merge", { swarm_id: swarm })).can_merge, true);
+  await request("/api/swarm/merge", { swarm_id: swarm, dry_run: false }, 400);
+  await writeFile(path.join(cwd, "tracked.txt"), "edited\n", "utf8");
+  const conflict = await request("/api/swarm/merge", { swarm_id: swarm, dry_run: false, confirm: true }, 409);
+  assert.deepEqual(conflict.conflicts, ["tracked.txt"]);
+});
+
+test("reads the quota snapshot and saves typed auto_downgrade preferences", async (t) => {
+  const { home, request } = await workspaceApi(t, "quota-api");
+  await writeFile(path.join(home, "quota_snapshot.json"), JSON.stringify({
+    five_hour_remaining_percent: 14, weekly_remaining_percent: 35,
+  }), "utf8");
+  const modelInfo = await request("/api/models");
+  assert.equal(modelInfo.prefs.auto_downgrade, false);
+  assert.equal(modelInfo.quota_advisory.remaining_5h, 14);
+  assert.equal((await request("/api/prefs", { auto_downgrade: true })).prefs.auto_downgrade, true);
+  await request("/api/prefs", { auto_downgrade: "false" }, 400);
+  assert.equal((await request("/api/models")).prefs.auto_downgrade, true);
+  assert.equal((await request("/api/prefs", { auto_downgrade: false })).prefs.auto_downgrade, false);
+});
