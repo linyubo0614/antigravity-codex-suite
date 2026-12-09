@@ -45,7 +45,7 @@ description: >-
 ## 硬约束与禁触范围
 - 仅允许修改/新增：<明确目录或文件清单>
 - 禁止修改：<明确禁触文件>
-- 编码约束：Windows 环境统一 UTF-8（无 BOM），保留原文件换行符
+- 编码约束：Windows 环境统一 UTF-8（无 BOM），保留原文件换行符；在 Windows 打印含中文或非 ASCII 内容到 stdout 时，优先用 Python 直接写 UTF-8 字节（避免 PowerShell 5.1 `Get-Content` 走 CP936 导致命令日志乱码）
 
 ## 验收标准与防作弊验证命令
 - 必须实际运行以下命令并全部通过：

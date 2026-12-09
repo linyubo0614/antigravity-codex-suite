@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test, { after, before } from "node:test";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 import { discoverJobDirs, getJob, listJobs } from "../jobs_reader.mjs";
 import { createStandaloneServer, isMainEntryModule } from "../main.mjs";
 
@@ -32,6 +33,157 @@ async function writeJob(root, id, files) {
 
 const jsonLines = (...events) => events.map((event) => JSON.stringify(event)).join("\n");
 const completion = { type: "turn.completed", usage: { input_tokens: 30, output_tokens: 18 } };
+const reportFixture = {
+  status: "completed",
+  summary: "## 执行结论\n\n已完成 **回放修复**。",
+  changed_files: ["app.js", "styles.css"],
+  commands_run: ["node --test"],
+  test_passed: true,
+  blockers: [],
+  questions_for_user: [],
+};
+const agentMessage = (text) => ({ type: "agent_message", text });
+
+async function renderJob(fields) {
+  const job = {
+    summary: { job_id: initial, title: "回放测试", token_usage: { input_tokens: 0, output_tokens: 0 } },
+    prompt: "检查报告",
+    events: [],
+    related_jobs: [],
+    ...fields,
+  };
+  const elements = new Map();
+  function getElementById(id) {
+    if (!elements.has(id)) {
+      elements.set(id, {
+        contains: () => false,
+        querySelectorAll: () => [],
+        addEventListener(type, listener) { this[type] = listener; },
+        setAttribute() {},
+      });
+    }
+    return elements.get(id);
+  }
+  runInNewContext(await readFile(new URL("../app.js", import.meta.url), "utf8"), {
+    document: { getElementById, body: { dataset: {} }, addEventListener() {} },
+    window: { addEventListener() {} },
+    location: { search: `?id=${initial}` },
+    URLSearchParams,
+    clearTimeout,
+    fetch: async (route) => ({ json: async () => route.startsWith("/api/job?")
+      ? job : { jobs: [job.summary], has_running: false } }),
+  });
+  await new Promise(setImmediate);
+  const detail = getElementById("detail");
+  assert.match(detail.innerHTML, /Codex 最终交付/);
+  return detail;
+}
+
+const timeline = (html) => html.split('<div class="timeline">')[1].split('<article class="bubble codex report">')[0];
+
+test("deduplicates only the last equivalent agent report and keeps raw JSON collapsed", async () => {
+  const reordered = Object.fromEntries(Object.entries(reportFixture).reverse());
+  const detail = await renderJob({
+    report: reportFixture,
+    report_raw: JSON.stringify(reportFixture, null, 2),
+    events: [agentMessage(JSON.stringify(reordered)), agentMessage(JSON.stringify(reordered)), completion],
+  });
+  assert.equal(timeline(detail.innerHTML).match(/<article class="bubble codex">/g)?.length, 1);
+  assert.match(detail.innerHTML, /<h2>执行结论<\/h2>/);
+  assert.match(detail.innerHTML, /<strong>回放修复<\/strong>/);
+  assert.match(detail.innerHTML, /<details data-disclosure="report-raw"><summary>查看原始 JSON<\/summary><pre>\{\n  &quot;status&quot;: &quot;completed&quot;/);
+  assert.match(timeline(detail.innerHTML), /&quot;questions_for_user&quot;:\[\]/);
+
+  const onlyReport = await renderJob({ report: reportFixture, events: [agentMessage(JSON.stringify(reordered)), completion] });
+  assert.match(timeline(onlyReport.innerHTML), /最终回复已合并.*勾选右上角/);
+  assert.doesNotMatch(timeline(onlyReport.innerHTML), /暂无对话|<article/);
+  onlyReport.change({ target: { id: "tools", checked: true } });
+  assert.match(timeline(onlyReport.innerHTML), /轮次结束/);
+  assert.doesNotMatch(timeline(onlyReport.innerHTML), /<article/);
+});
+
+test("recovers a structured card from the last agent message when the report file is missing or invalid", async () => {
+  for (const fields of [{}, { report: null, report_raw: '{"status":' }, { report: { status: "completed" } }]) {
+    const detail = await renderJob({
+      events: [{ type: "agent_message", message: JSON.stringify(reportFixture) }, completion],
+      ...fields,
+    });
+    assert.doesNotMatch(timeline(detail.innerHTML), /<article/);
+    assert.match(detail.innerHTML, /<h2>执行结论<\/h2>/);
+    assert.match(detail.innerHTML, /<li>node --test<\/li>/);
+    assert.match(detail.innerHTML, /验收测试 · 已通过/);
+    const raw = detail.innerHTML.split('data-disclosure="report-raw"')[1];
+    assert.match(raw, fields.report_raw ? /<pre>\{&quot;status&quot;:<\/pre>/ : /<pre>\{\n  &quot;status&quot;: &quot;completed&quot;/);
+  }
+});
+
+test("preserves different reports, non-schema JSON, malformed JSON and ordinary messages", async () => {
+  const missingField = { ...reportFixture };
+  delete missingField.questions_for_user;
+  const cases = [
+    [JSON.stringify({ ...reportFixture, changed_files: [...reportFixture.changed_files].reverse() }), /&quot;styles\.css&quot;,&quot;app\.js&quot;/, true],
+    [JSON.stringify({ ...reportFixture, test_passed: false }), /&quot;test_passed&quot;:false/, true],
+    [JSON.stringify({ ...reportFixture, status: "running" }), /&quot;status&quot;:&quot;running&quot;/],
+    [JSON.stringify({ ...reportFixture, summary: null }), /&quot;summary&quot;:null/],
+    [JSON.stringify({ ...reportFixture, test_passed: "true" }), /&quot;test_passed&quot;:&quot;true&quot;/],
+    [JSON.stringify({ ...reportFixture, commands_run: "node --test" }), /&quot;commands_run&quot;:&quot;node --test&quot;/],
+    [JSON.stringify({ ...reportFixture, blockers: [1] }), /&quot;blockers&quot;:\[1\]/],
+    [JSON.stringify({ ...reportFixture, extra: "保持原文" }), /&quot;extra&quot;:&quot;保持原文&quot;/],
+    [JSON.stringify(missingField), /&quot;test_passed&quot;:true/],
+    ['{"status":', /\{&quot;status&quot;:/],
+    ["普通回复 **保留**", /普通回复 <strong>保留<\/strong>/],
+  ];
+  for (const [text, expected, validReport] of cases) {
+    const detail = await renderJob({ report: reportFixture, events: [agentMessage(text)] });
+    assert.match(timeline(detail.innerHTML), expected, text);
+    assert.match(detail.innerHTML, /<h2>执行结论<\/h2>/);
+    const withoutReport = await renderJob({ events: [agentMessage(text)] });
+    assert.match(withoutReport.innerHTML, validReport ? /<h2>执行结论<\/h2>/ : /暂无最终报告/);
+  }
+
+  const laterReply = await renderJob({ events: [agentMessage(JSON.stringify(reportFixture)), agentMessage("最新解释"), completion] });
+  assert.equal(timeline(laterReply.innerHTML).match(/<article class="bubble codex">/g)?.length, 2);
+  assert.match(laterReply.innerHTML, /暂无最终报告/);
+});
+
+test("renders Markdown blocks and inline formatting in Codex conversation bubbles", async () => {
+  const message = [
+    "# 标题", "", "第一段含 **加粗**、*斜体* 和 `a < b`。", "", "第二段", "",
+    "- 一", "- 二", "", "3. 三", "4. 四", "", "> 引用", "",
+    "```js", "if (a < b) f();", "```", "", "| 名称 | 值 |", "| --- | --- |", "| a | `b` |", "",
+    "[文档](https://example.test/path?a=1&b=2)",
+  ].join("\n");
+  const { innerHTML } = await renderJob({ events: [agentMessage(message)] });
+  const output = timeline(innerHTML);
+  for (const expected of [
+    "<h1>标题</h1>", "<p>第一段含 <strong>加粗</strong>、<em>斜体</em> 和 <code>a &lt; b</code>。</p>",
+    "<p>第二段</p>", "<ul><li>一</li><li>二</li></ul>", '<ol start="3"><li>三</li><li>四</li></ol>',
+    "<blockquote><p>引用</p></blockquote>", '<pre class="md-code"><code>if (a &lt; b) f();</code></pre>',
+    '<table><thead><tr><th scope="col">名称</th><th scope="col">值</th></tr></thead>',
+    "<tbody><tr><td>a</td><td><code>b</code></td></tr></tbody>",
+    '<a href="https://example.test/path?a=1&amp;b=2" target="_blank" rel="noopener noreferrer">文档</a>',
+  ]) assert.ok(output.includes(expected), expected);
+});
+
+test("escapes raw HTML and only creates anchors for HTTP(S) in messages and report summaries", async () => {
+  const message = [
+    "<script>alert(1)</script>", '<img src=x onerror="alert(1)">', "",
+    "[js](javascript:alert(1)) [mixed](JaVaScRiPt:alert(1)) [data](data:text/html;base64,AAAA)",
+    "[vb](vbscript:msgbox(1)) [file](file:///tmp/x) [relative](//example.test/)",
+    '[safe](HTTP://example.test/"onclick="x) [entity](javascript&colon;alert(1))',
+  ].join("\n");
+  const { innerHTML } = await renderJob({
+    report: { ...reportFixture, summary: message }, events: [agentMessage(message)],
+  });
+  for (const output of [timeline(innerHTML), innerHTML.split('<article class="bubble codex report">')[1]]) {
+    assert.doesNotMatch(output, /<\/?(?:script|img)\b|href="(?:javascript|data|vbscript|file):|\sonclick=/i);
+    assert.match(output, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+    assert.match(output, /&lt;img src=x onerror=&quot;alert\(1\)&quot;&gt;/);
+    assert.match(output, /\[js\]\(javascript:alert\(1\)\) \[mixed\]\(JaVaScRiPt:alert\(1\)\) \[data\]\(data:/);
+    assert.equal(output.match(/<a href=/g)?.length, 1);
+    assert.match(output, /href="HTTP:\/\/example\.test\/&quot;onclick=&quot;x"/);
+  }
+});
 
 before(async () => {
   fixture = await mkdtemp(path.join(os.tmpdir(), "codex-history-"));

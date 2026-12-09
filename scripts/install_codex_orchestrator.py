@@ -36,6 +36,7 @@ GLOBAL_RULES = """# Antigravity / Gemini 调度规则
 ## 派单与验收
 
 - 任务书写明目标、文件指针、允许改动范围和验收命令。纯问答使用 `read-only`，编码使用 `workspace-write`。
+- 派发 Windows 任务时，要求含中文或其他非 ASCII 字符的命令输出使用 Python 直接写 UTF-8 字节或经确认输出 UTF-8 的命令，避免用 PowerShell 5.1 的 `Get-Content` 直接打印。
 - 派单后告知用户任务编号与目标，用 `codex_wait` 跟进。有实质变化时简要说明进展。
 - 先核对退出码、结构化报告和实际执行的验收命令，再阅读真实 diff 和新增文件。发现缺陷时，用 `codex_resume` 指明位置和重验要求。
 

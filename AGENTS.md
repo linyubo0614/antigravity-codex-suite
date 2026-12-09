@@ -11,6 +11,7 @@
 
 - **统一 UTF-8（无 BOM）**：在 Windows 环境下读写所有源码、配置、JSON、Markdown 与测试数据文件时，严格使用 UTF-8 编码，避免 PowerShell / CP936 默认编码造成中文乱码。
 - **显式声明编码**：编写 Python 或脚本代码处理文件/子进程文本 I/O 时，显式指定 `encoding="utf-8"`。
+- **标准输出统一用 UTF-8**：在 Windows 的中文代码页环境中，PowerShell 5.1 默认向 stdout 输出 CP936（GBK）字节，Codex CLI 按 UTF-8 有损解码时会产生乱码。打印含中文或其他非 ASCII 字符的文件或检查结果时，优先使用 Python 直接写 UTF-8 字节（如 `sys.stdout.buffer.write(text.encode("utf-8"))`），或使用已确认输出 UTF-8 的命令，避免用 PowerShell 5.1 的 `Get-Content` 直接将中文文本输出到 stdout。
 - **保持换行符一致**：修改现有文件时保留其原有换行符风格（LF / CRLF），禁止整文件改写换行符污染 `git diff`。
 
 ## 3. 防作弊铁律（零容忍）

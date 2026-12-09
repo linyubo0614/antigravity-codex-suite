@@ -70,6 +70,147 @@
     return `<details data-disclosure="${esc(key)}"><summary>${esc(title)}</summary>${content}</details>`;
   }
 
+  const reportFields = [
+    ["changed_files", "改动文件"], ["commands_run", "执行命令"],
+    ["blockers", "阻塞项"], ["questions_for_user", "待确认问题"],
+  ];
+  const reportScalars = ["status", "summary", "test_passed"];
+  const reportKeys = [...reportScalars, ...reportFields.map(([key]) => key)];
+  const reportStatuses = new Set(["completed", "blocked", "needs_clarification"]);
+
+  function isReport(value) {
+    return value !== null && typeof value === "object" && !Array.isArray(value) &&
+      Object.keys(value).length === reportKeys.length && reportKeys.every((key) => Object.hasOwn(value, key)) &&
+      reportStatuses.has(value.status) && typeof value.summary === "string" && typeof value.test_passed === "boolean" &&
+      reportFields.every(([key]) => Array.isArray(value[key]) && value[key].every((item) => typeof item === "string"));
+  }
+
+  function sameReport(left, right) {
+    return reportScalars.every((key) => left[key] === right[key]) && reportFields.every(([key]) =>
+      left[key].length === right[key].length && left[key].every((item, index) => item === right[key][index]));
+  }
+
+  function parseJson(value) {
+    if (typeof value !== "string") return null;
+    try {
+      return JSON.parse(value);
+    } catch {
+      return null;
+    }
+  }
+
+  const agentText = (event) => event.text || event.message || "";
+
+  function resolveReport(data) {
+    const report = isReport(data.report) ? data.report : null;
+    let lastAgent = data.events.length - 1;
+    while (lastAgent >= 0 && data.events[lastAgent].type !== "agent_message") lastAgent--;
+    const candidate = lastAgent >= 0 ? parseJson(agentText(data.events[lastAgent])) : null;
+    if (isReport(candidate) && (!report || sameReport(report, candidate))) {
+      return { report: report ?? candidate, hiddenIndex: lastAgent };
+    }
+    return { report, hiddenIndex: -1 };
+  }
+
+  function markdownInline(text, depth = 0) {
+    if (depth >= 4) return esc(text);
+    // Every token emits fixed markup or escaped text. Escaped text is never parsed again.
+    const tokens = /(?<escape>\\[\\`*_\[\]<>])|(?<ticks>`+)(?<code>[^`\n]+)\k<ticks>(?!`)|<\/?[A-Za-z][^<>]*>|<!--[^<>]*-->|\[(?<label>[^\[\]\n]+)\]\((?<url>(?:[^\s()<>]|\([^\s()<>]*\))+)\)|(?<bold>\*\*|__)(?<strong>\S(?:.*?\S)?)\k<bold>|(?<italic>\*|_)(?<em>[^\s*_](?:[^*_]*?[^\s*_])?)\k<italic>/g;
+    let html = "";
+    let end = 0;
+    for (const match of text.matchAll(tokens)) {
+      const { escape, code, label, url, strong, em } = match.groups;
+      html += esc(text.slice(end, match.index));
+      if (escape) html += esc(escape.slice(1));
+      else if (code) html += `<code>${esc(code)}</code>`;
+      else if (url && /^https?:\/\/[^/\\\s]/i.test(url) && !/[\\\u0000-\u001f\u007f]/.test(url)) {
+        html += `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(label)}</a>`;
+      } else if (strong) html += `<strong>${markdownInline(strong, depth + 1)}</strong>`;
+      else if (em) html += `<em>${markdownInline(em, depth + 1)}</em>`;
+      else html += esc(match[0]);
+      end = match.index + match[0].length;
+    }
+    return html + esc(text.slice(end));
+  }
+
+  const markdownFence = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+  const markdownList = /^ {0,3}([-+*]|\d{1,9}[.)])[ \t]+(.*)$/;
+  const markdownQuote = /^ {0,3}>[ \t]?(.*)$/;
+  const tableCells = (line) => line.trim().replace(/^\||(?<!\\)\|$/g, "")
+    .split(/(?<!\\)\|/).map((cell) => cell.trim().replace(/\\\|/g, "|"));
+
+  function markdown(value) {
+    const lines = format(value).split(/\r\n?|\n/);
+    const blocks = [];
+    let paragraph = [];
+    function flushParagraph() {
+      if (!paragraph.length) return;
+      blocks.push(`<p>${paragraph.map((line) => markdownInline(line)).join("\n")}</p>`);
+      paragraph = [];
+    }
+
+    let index = 0;
+    while (index < lines.length) {
+      const line = lines[index++];
+      const fence = markdownFence.exec(line);
+      const heading = /^ {0,3}(#{1,6})[ \t]+(.*)$/.exec(line);
+      const list = markdownList.exec(line);
+      if (!line.trim()) {
+        flushParagraph();
+      } else if (fence) {
+        flushParagraph();
+        const code = [];
+        const [, marker] = fence;
+        while (index < lines.length) {
+          const next = lines[index++];
+          const close = markdownFence.exec(next);
+          if (close && close[1][0] === marker[0] && close[1].length >= marker.length && !close[2].trim()) break;
+          code.push(next);
+        }
+        blocks.push(`<pre class="md-code"><code>${esc(code.join("\n"))}</code></pre>`);
+      } else if (heading) {
+        flushParagraph();
+        const level = heading[1].length;
+        blocks.push(`<h${level}>${markdownInline(heading[2].replace(/[ \t]+#+[ \t]*$/, ""))}</h${level}>`);
+      } else if (markdownQuote.test(line)) {
+        flushParagraph();
+        const quote = [markdownQuote.exec(line)[1]];
+        while (markdownQuote.test(lines[index] ?? "")) quote.push(markdownQuote.exec(lines[index++])[1]);
+        blocks.push(`<blockquote><p>${quote.map((part) => markdownInline(part)).join("\n")}</p></blockquote>`);
+      } else if (list) {
+        flushParagraph();
+        const ordered = /^\d/.test(list[1]);
+        const tag = ordered ? "ol" : "ul";
+        const start = ordered ? parseInt(list[1], 10) : 1;
+        const items = [list[2]];
+        for (let next; (next = markdownList.exec(lines[index] ?? "")) && /^\d/.test(next[1]) === ordered; index++) {
+          items.push(next[2]);
+        }
+        blocks.push(`<${tag}${start === 1 ? "" : ` start="${start}"`}>${items.map((item) =>
+          `<li>${markdownInline(item)}</li>`).join("")}</${tag}>`);
+      } else if (line.includes("|") && /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/.test(lines[index] ?? "")) {
+        const columns = tableCells(line);
+        if (columns.length !== tableCells(lines[index]).length) {
+          paragraph.push(line);
+          continue;
+        }
+        flushParagraph();
+        index++;
+        const header = columns.map((cell) => `<th scope="col">${markdownInline(cell)}</th>`).join("");
+        const rows = [];
+        while (lines[index]?.includes("|")) {
+          const cells = tableCells(lines[index++]);
+          rows.push(`<tr>${columns.map((_, i) => `<td>${markdownInline(cells[i] ?? "")}</td>`).join("")}</tr>`);
+        }
+        blocks.push(`<div class="md-table"><table><thead><tr>${header}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`);
+      } else {
+        paragraph.push(line);
+      }
+    }
+    flushParagraph();
+    return `<div class="md">${blocks.join("")}</div>`;
+  }
+
   let jobs = [];
   let current = null;
   let selected = params.get("id");
@@ -149,8 +290,11 @@
   }
 
   function eventRow(event, index) {
-    const content = eventContent(event);
     if (event.type === "agent_message") {
+      const message = agentText(event);
+      const json = typeof message !== "string" || /^\s*\{\s*(?:["}]|$)/.test(message) ||
+        (/^\s*\[/.test(message) && Array.isArray(parseJson(message)));
+      const content = json ? pre(message) : markdown(message);
       return `<article class="bubble codex"><header><h3>Codex</h3></header>${content}</article>`;
     }
     const label = labels.get(event.type) ?? event.type;
@@ -161,36 +305,33 @@
       : event.type === "error" ? event.message || event.error?.message : "";
     const headline = String(caption || "").slice(0, 110);
     return `<div class="step${event.type === "error" || (typeof event.exit_code === "number" && event.exit_code !== 0) ? " step-error" : ""}">
-      ${disclosure(`event-${event.id ?? index}`, [label, tool, exit, headline].filter(Boolean).join(" · "), content)}
+      ${disclosure(`event-${event.id ?? index}`, [label, tool, exit, headline].filter(Boolean).join(" · "), eventContent(event))}
     </div>`;
   }
 
-  function reportBubble(data) {
-    const report = data.report;
+  function reportBubble(data, report) {
+    const raw = data.report_raw || (report && JSON.stringify(report, null, 2));
+    const rawDisclosure = raw ? disclosure("report-raw", "查看原始 JSON", pre(raw)) : "";
     if (!report) {
       const activity = [
         ["progress", "进度记录", data.progress_md],
         ["stderr", "错误日志末尾", data.stderr_tail],
-        ["report-raw", "原始报告", data.report_raw],
       ].filter(([, , value]) => value).map(([key, label, value]) => disclosure(key, label, pre(value)));
       return `<article class="bubble codex report"><header><h3>Codex 最终交付</h3></header>
         <p class="muted">${data.report_raw ? "结构化报告暂不可读。" : "暂无最终报告。"}</p>
-        ${activity.join("")}</article>`;
+        ${activity.join("")}${rawDisclosure}</article>`;
     }
-    const fields = [
-      ["changed_files", "改动文件"], ["commands_run", "执行命令"],
-      ["blockers", "阻塞项"], ["questions_for_user", "待确认问题"],
-    ];
-    const testResult = report.test_passed === true ? "已通过" : report.test_passed === false ? "未通过或未运行" : "未报告";
+    const testResult = report.test_passed ? "已通过" : "未通过或未运行";
     return `<article class="bubble codex report">
       <header><h3>Codex 最终交付</h3>${badge(report.status)}</header>
-      ${pre(report.summary)}
+      ${markdown(report.summary)}
       <p class="test-result">验收测试 · ${testResult}</p>
-      <dl>${fields.map(([key, label]) => {
-        const items = Array.isArray(report[key]) ? report[key] : [];
+      <dl>${reportFields.map(([key, label]) => {
+        const items = report[key];
         return `<div><dt>${label}</dt><dd>${items.length
-          ? `<ul>${items.map((item) => `<li>${esc(format(item))}</li>`).join("")}</ul>` : "—"}</dd></div>`;
+          ? `<ul>${items.map((item) => `<li>${esc(item)}</li>`).join("")}</ul>` : "—"}</dd></div>`;
       }).join("")}</dl>
+      ${rawDisclosure}
     </article>`;
   }
 
@@ -205,6 +346,12 @@
     const scroll = detail.scrollTop;
     const pageScroll = window.scrollY;
     const { summary, prompt, events, related_jobs: rounds } = current;
+    const { report, hiddenIndex } = resolveReport(current);
+    const timeline = events.map((event, index) => index !== hiddenIndex &&
+      (showTools || event.type === "agent_message" || event.type === "error") ? eventRow(event, index) : "").join("");
+    const emptyTimeline = hiddenIndex >= 0
+      ? `最终回复已合并到下方的「Codex 最终交付」卡片。${showTools ? "" : "勾选右上角可查看工具与命令记录。"}`
+      : "暂无对话。启用工具与命令可查看执行记录。";
     const token = summary.token_usage;
     const roundBar = summary.session_id ? `
       <nav class="rounds" aria-label="会话轮次">
@@ -227,10 +374,9 @@
           <label><input type="checkbox" id="tools" ${showTools ? "checked" : ""}> ${showTools ? "显示全部 · 切换为只看对话" : "展开全部工具与命令"}</label>
         </div>
         <div class="timeline">
-          ${events.map((event, index) => showTools || event.type === "agent_message" || event.type === "error"
-            ? eventRow(event, index) : "").filter(Boolean).join("") || '<p class="empty">暂无对话。启用工具与命令可查看执行记录。</p>'}
+          ${timeline || `<p class="empty">${emptyTimeline}</p>`}
         </div>
-        ${reportBubble(current)}
+        ${reportBubble(current, report)}
       </div>`;
     for (const node of detail.querySelectorAll("details")) {
       node.open = open.get(node.dataset.disclosure) ?? (showTools && node.closest(".step") !== null);
