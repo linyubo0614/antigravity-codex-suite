@@ -494,15 +494,57 @@ function parseEvents(text, collectTimeline) {
   return { timeline, tokenUsage, count, sessionId };
 }
 
+const genericTitle = /^(?:任务目标|任务概述|任务|目标|背景|任务背景|项目背景|上下文|实现要求|要求|约束|验收(?:标准|命令)?|交付(?:物|要求)?|task(?: objective| goal)?|goal|objective|background|context|requirements|constraints|acceptance criteria|deliverables)(?:\s*[（(](.*)[）)])?\s*[:：]?$/i;
+const systemTitle = /^(?:guardian review|new (?:chat|thread|session|conversation)|untitled(?: (?:thread|session|conversation))?|新对话|未命名(?:会话|对话)?)$/i;
+// Keep prompts searchable without adding them to serialized summaries.
+const jobPrompts = new WeakMap();
+let sessionTitleCache;
+
+function sessionTitles(env) {
+  try {
+    const file = path.join(codexHome(env), "session_index.jsonl");
+    const entry = lstatSync(file);
+    if (!entry.isFile() || entry.nlink !== 1) return new Map();
+    const { mtimeMs, size } = entry;
+    if (sessionTitleCache?.file === file && sessionTitleCache.mtimeMs === mtimeMs && sessionTitleCache.size === size) {
+      return sessionTitleCache.titles;
+    }
+    const titles = new Map();
+    const text = readText(file);
+    if (text === null) return titles;
+    for (const line of text.split("\n")) {
+      const row = parseObject(line);
+      const id = str(row?.id);
+      if (!id) continue;
+      const title = str(row.thread_name).trim();
+      const generic = genericTitle.exec(title);
+      if (title && !systemTitle.test(title) && (!generic || generic[1]?.trim())) titles.set(id, title);
+      else titles.delete(id);
+    }
+    sessionTitleCache = { file, mtimeMs, size, titles };
+    return titles;
+  } catch {
+    sessionTitleCache = undefined;
+    return new Map();
+  }
+}
+
 function promptTitle(prompt, fallback) {
   for (const line of prompt.split("\n")) {
-    const title = line.trim().replace(/^#{1,6}\s+/, "").trim();
-    if (title && !/^(?:[`~]{3}|<!--|[-*_]{3,}$)/.test(title)) return title;
+    const heading = line.trim().replace(/^#{1,6}\s*/, "").replace(/\s+#+$/, "");
+    if (/^(?:`{3,}|~{3,}|<!--)/.test(heading)) continue;
+    const candidate = heading.replace(/^(?:[-+*>]\s+|\d+[.)]\s+|\d+[、．）]\s*)+/, "")
+      .replace(/\*\*|`/g, "").trim();
+    const generic = genericTitle.exec(candidate);
+    const title = (generic ? generic[1] ?? "" : candidate).trim();
+    if (!/[\p{L}\p{N}]/u.test(title)) continue;
+    const characters = Array.from(title);
+    return characters.length > 40 ? `${characters.slice(0, 40).join("").trimEnd()}…` : title;
   }
   return fallback;
 }
 
-async function readJob(job, details = false) {
+async function readJob(job, details = false, titles) {
   const [metaRaw, prompt, eventsRaw] = await Promise.all([
     readJobFile(job, "meta.json"),
     readJobFile(job, "prompt.txt"),
@@ -521,9 +563,10 @@ async function readJob(job, details = false) {
   const duration = start ? Math.max(0, ((timestamp(finishedAt) || Date.now()) - start) / 1000) : null;
   const cwd = str(meta.cwd);
   const legacy = commandModel(meta.command);
+  const sessionId = str(meta.session_id) || events.sessionId || null;
   const summary = {
     job_id: job.id,
-    title: promptTitle(prompt, job.id),
+    title: titles?.get(sessionId) || promptTitle(prompt, job.id),
     status,
     mode: meta.mode === "resume" ? "resume" : "exec",
     model: (str(meta.model) || legacy.model) || null,
@@ -534,10 +577,11 @@ async function readJob(job, details = false) {
     cwd,
     cwd_name: path.win32.basename(cwd) || cwd,
     source: job.source,
-    session_id: str(meta.session_id) || events.sessionId || null,
+    session_id: sessionId,
     event_count: events.count,
     token_usage: events.tokenUsage,
   };
+  jobPrompts.set(summary, prompt);
   if (!details) return { summary };
 
   const [progress, stderr] = await Promise.all([
@@ -552,12 +596,12 @@ function chronological(a, b) {
   return timestamp(a.started_at) - timestamp(b.started_at) || a.job_id.localeCompare(b.job_id);
 }
 
-async function readIndex(index, detailId) {
+async function readIndex(index, titles, detailId) {
   const jobs = [];
   const entries = [...index.values()];
   // Bound concurrent file handles when scanning large archives.
   for (let i = 0; i < entries.length; i += 16) {
-    jobs.push(...await Promise.all(entries.slice(i, i + 16).map((job) => readJob(job, job.id === detailId))));
+    jobs.push(...await Promise.all(entries.slice(i, i + 16).map((job) => readJob(job, job.id === detailId, titles))));
   }
   const counts = new Map();
   for (const { summary: { session_id: sid } } of jobs) {
@@ -573,13 +617,13 @@ export function filterJobs(jobs, { q = "", status = "" } = {}) {
   const query = str(q).trim().toLowerCase();
   return jobs.filter((job) =>
     (!status || job.status === status) &&
-    [job.job_id, job.title, job.cwd, job.source, job.session_id].some((value) =>
+    [job.job_id, job.title, job.cwd, job.source, job.session_id, jobPrompts.get(job)].some((value) =>
       str(value).toLowerCase().includes(query))
   );
 }
 
 export async function listJobs(filters, env = process.env) {
-  const jobs = await readIndex(await indexJobs(env));
+  const jobs = await readIndex(await indexJobs(env), sessionTitles(env));
   const summaries = jobs.map(({ summary }) => summary).sort((a, b) => chronological(b, a));
   return filterJobs(summaries, filters);
 }
@@ -588,7 +632,7 @@ export async function getJob(id, env = process.env) {
   if (!validId(id)) return null;
   const index = await indexJobs(env);
   if (!index.has(id)) return null;
-  const jobs = await readIndex(index, id);
+  const jobs = await readIndex(index, sessionTitles(env), id);
   const detail = jobs.find(({ summary }) => summary.job_id === id);
   const sid = detail.summary.session_id;
   const relatedJobs = sid

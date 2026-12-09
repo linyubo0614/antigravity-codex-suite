@@ -7,7 +7,7 @@ import path from "node:path";
 import test, { after, before } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
-import { discoverJobDirs, getJob, getModelsInfo, listJobs, saveModelPrefs } from "../jobs_reader.mjs";
+import { discoverJobDirs, filterJobs, getJob, getModelsInfo, listJobs, saveModelPrefs } from "../jobs_reader.mjs";
 import { createStandaloneServer, isMainEntryModule } from "../main.mjs";
 
 const initial = "20261209-003146-d855d4";
@@ -295,6 +295,51 @@ test("rejects traversal, credential paths, and unindexed ids", async () => {
   for (const id of ["../" + initial, "..", initial + "/auth.json", "a\\b", "auth.json", "bad\n", "missing"]) {
     assert.equal(await getJob(id, env), null, id);
   }
+});
+
+test("uses the latest session title in lists and details while keeping prompts searchable", async () => {
+  const home = path.join(fixture, "title-home");
+  const jobs = path.join(home, "orchestrator_jobs");
+  const titleEnv = { CODEX_HOME: home, CODEX_HISTORY_JOB_DIRS: jobs };
+  const file = path.join(home, "session_index.jsonl");
+  const prompt = "## 任务目标\n\n1. **排查** `项目报错`\n\n定位特定日志字段";
+  await writeJob(jobs, "native-title", {
+    "prompt.txt": prompt,
+    "events.jsonl": jsonLines({ type: "thread.started", thread_id: "native-session" }),
+  });
+  const row = (thread_name, updated_at) => ({ id: "native-session", thread_name, updated_at });
+  const nativeTitle = "查询 Gemini 指挥 GPT 的方法";
+  await writeFile(file, jsonLines(row("旧标题", "2026-12-09"), row(nativeTitle, "2026-12-08")), "utf8");
+
+  const summaries = await listJobs({}, titleEnv);
+  assert.deepEqual(summaries.map(({ title }) => title), [nativeTitle]);
+  assert.equal((await getJob("native-title", titleEnv)).summary.title, nativeTitle);
+  assert.deepEqual(filterJobs(summaries, { q: "gemini" }), summaries);
+  assert.deepEqual(filterJobs(summaries, { q: "特定日志字段" }), summaries);
+  assert.equal(Object.hasOwn(summaries[0], "prompt"), false);
+
+  await writeFile(file, jsonLines(row(nativeTitle), row(" Guardian review ")), "utf8");
+  assert.equal((await getJob("native-title", titleEnv)).summary.title, "排查 项目报错");
+  await writeFile(file, "{incomplete json", "utf8");
+  assert.equal((await listJobs({}, titleEnv))[0].title, "排查 项目报错");
+  await rm(file);
+  assert.equal((await listJobs({}, titleEnv))[0].title, "排查 项目报错");
+});
+
+test("extracts prompt titles from parenthetical context or substantive lines and truncates them", async () => {
+  const home = path.join(fixture, "prompt-title-home");
+  const jobs = path.join(home, "orchestrator_jobs");
+  const titleEnv = { CODEX_HOME: home, CODEX_HISTORY_JOB_DIRS: jobs };
+  const cases = [
+    ["section-title", "## 任务目标（并行后端 A：核对任务回放）\n另一条描述", "并行后端 A：核对任务回放"],
+    ["body-title", "# Task\n## Goal:\n## Objective\n**背景**\n- `检查回放事件`", "检查回放事件"],
+    ["long-title", `## 目标\n${"查".repeat(39)}🚀详细说明`, `${"查".repeat(39)}🚀…`],
+    ["no-title", "## 任务目标\n---\n## 上下文\n## 约束", "no-title"],
+  ];
+  await Promise.all(cases.map(([id, prompt]) => writeJob(jobs, id, { "prompt.txt": prompt })));
+  const titles = new Map((await listJobs({}, titleEnv)).map(({ job_id, title }) => [job_id, title]));
+  for (const [id, , title] of cases) assert.equal(titles.get(id), title);
+  assert.deepEqual((await listJobs({ q: "详细说明" }, titleEnv)).map(({ job_id }) => job_id), ["long-title"]);
 });
 
 test("filters by title, working directory, session and status", async () => {
