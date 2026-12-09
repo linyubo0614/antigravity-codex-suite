@@ -195,11 +195,11 @@ python scripts/install.py --uninstall all
 | :--- | :--- |
 | Normal coding, quick fixes, Q&A | **Gemini handles it directly** — fast response, keeps your Gemini quota productive |
 | *"Hand this refactor to **GPT / Codex** and make sure tests pass"* | Gemini clarifies edge cases → compiles a structured brief → dispatches via `codex_start` → streams signal-only progress → inspects real `git diff` → explains in plain language |
-| *"This core module is **complex and critical**, help me redesign it"* | Gemini detects high complexity and **proactively calls `ask_question`** so you choose Codex vs. Gemini with one click |
+| *"This core module is **complex and critical**, help me redesign it"* | Gemini detects a large task and **proactively calls `ask_question`** so you pick **Codex Swarm Parallel Team** / **Single Codex** / **Gemini Direct** (small tasks never auto-start Swarm) |
+| *"Use **Swarm / a Codex team** to implement this feature"* | Whenever you mention Swarm/team, Gemini **actively uses `codex_swarm_create`** (e.g. builder + tester/reviewer) across isolated Git worktrees & live peer board |
 | *"Ask **GPT** to audit this repo for bugs"* | Automatically dispatches with `sandbox="read-only"` (works even in blank / non-Git chats) |
 | *"List available **GPT models**"* / *"Default to **`gpt-6.2-astra` with `high`** reasoning"* | Calls `codex_list_models` / `codex_set_defaults` and syncs with the Sidecar topbar dropdowns via `~/.codex/orchestrator_prefs.json` (never mutates `config.toml`) |
 | *"Use **`gpt-6.2-sol` at `ultra`** for this investigation"* | Resolves by **per-task override > shared prefs/UI dropdown > Codex `config.toml`** and displays the model badge on the replay card |
-| *"Spin up a **Codex Swarm**: one worker for backend, one for tests, sharing contracts"* | Calls `codex_swarm_create` to launch isolated Git worktree workers with a live peer board, cumulative conflict preflight, and safe merge |
 | *"Safely **rollback** that last Codex task"* or click **Safe Rollback** in UI | Runs strict conflict preflight, backs up current working diff to a patch, and refuses to overwrite any manual edits you made afterward |
 | Need a temporary hard lock preventing Gemini from editing business code | Set `ENFORCE_ORCHESTRATOR_STRICT=1` or create `.codex/strict_mode.lock` in the repo root |
 

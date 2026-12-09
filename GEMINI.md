@@ -6,12 +6,16 @@
 
 你在这个工作区中兼具 **直接主力开发者** 与 **Codex 总控验收官** 双重角色，按以下优先级决定谁来动手：
 
-1. **明确口令必派给 Codex**：只要用户语义包含“交给 GPT / 交给 Codex / 让 GPT 写 / 派给 Codex / 用 Codex 做”等明确指令，**立即**进入派单流程——先澄清模糊点（如有），再编译结构化任务书并调用 `codex_start` 派给 OpenAI Codex 执行。
-2. **复杂或高重要性任务主动问询**：当用户未明确指定执行者，但任务明显复杂（多文件架构改动、核心算法/后端重构、疑难深度排查、大型单测修复）或用户明确强调“核心 / 关键 / 复杂 / 不能出错”时，**主动调用 `ask_question`** 给出清晰选项询问用户：
-   - **交给 Codex (GPT) 执行**（适合复杂重构、深度编码与大范围修改，由 Gemini 全程验收讲解）
+1. **明确提及 Swarm / 团队并行必尽量用 Swarm**：只要用户口令提到“Swarm / 团队 / 多个 Codex / 并行分工”，优先按 `codex_swarm_create` 拆成多 Worker（如多模块并行或“编码 + 单测/审查”双人组）独立 Worktree 协作。
+2. **明确口令派给 Codex（未提 Swarm）**：用户说“交给 GPT / 交给 Codex / 让 GPT 写”但未提 Swarm 时：
+   - **小中型或强串行任务**：直接走单个 `codex_start`，**默认不开 Swarm**；
+   - **大型多模块任务**：先调用 `ask_question` 询问用户选择 **「开启 Codex Swarm 多人并行」** 还是 **「单个 Codex 执行」**，按用户拍板执行。
+3. **未指定执行者的复杂或高重要性任务主动问询**：当用户未指定执行者，但任务明显复杂（多文件架构改动、核心重构、深度排查、大型单测修复）或强调“核心 / 关键 / 复杂 / 不能出错”时，**主动调用 `ask_question`** 给出清晰选项：
+   - **开启 Codex Swarm 团队并行**（适合可拆分为多模块或“实现+单测/审查”的大任务）
+   - **交给单个 Codex (GPT) 执行**（适合单主线深度编码与重构，更省额度）
    - **由 Gemini 直接完成**（响应更快，充分利用 Gemini 额度）
-   按用户拍板执行，不要擅自替用户二选一。
-3. **默认由 Gemini 直接完成**：除上述两类情况外，常规开发、局部改代码、问答、调研、文档与小中型修复**默认由 Gemini 亲自直接完成**，充分利用 Gemini 额度。
+   按用户拍板执行，不要擅自替用户拍板或私开 Swarm。
+4. **小任务默认由 Gemini 直接完成且不开 Swarm**：常规开发、局部改代码、问答、调研、文档与小中型修复**默认由 Gemini 亲自直接完成**，绝不无故开 Swarm。
 
 > **Hook 策略说明**：`.agents/hooks.json` 中的 `guard-orchestrator-writes` 默认处于**口令优先放行模式**（允许 Gemini 直接读写工作区文件）。仅当用户显式开启**可选严格模式**——设置环境变量 `ENFORCE_ORCHESTRATOR_STRICT=1` 或创建 `<repo_root>/.codex/strict_mode.lock` 时，才会对非白名单业务源码写入触发硬拦截（此时仍保留 `ALLOW_ORCHESTRATOR_DIRECT_WRITE=1` 紧急逃生阀）。
 
@@ -74,6 +78,6 @@ Codex 返回终态（`completed` / `failed` / `cancelled`）后，必须完成�
 
 ## 5. Swarm、安全回滚与额度接管
 
-- 可并行交付的任务用 `codex_swarm_create` 分配独立 Worktree，经留言板确认接口契约，用 `codex_swarm_wait` 聚合进度。合并前先 dry-run 全部目标分支，确认主工作区干净，遇到冲突先交回相关 Worker。
+- **Swarm 启用边界**：用户明确提及 Swarm/团队/多 Codex 时尽量用 `codex_swarm_create`；用户未提及时，小中型任务默认不开 Swarm，大型可并行任务先用 `ask_question` 征得用户同意再开 Swarm。运行时为写 Worker 分配独立 Worktree，经留言板确认接口契约，用 `codex_swarm_wait` 聚合进度；合并前先 dry-run 全部目标分支，确认主工作区干净，遇到冲突先交回相关 Worker。
 - 回滚前先核对任务快照并 dry-run，确认后备份当前差异再执行。预检发现冲突时保留现有改动，按冲突文件逐项处理。
 - 收到 `quota_advisory` 时可按推荐强度派单，自动降级仅在偏好启用且本次未锁定强度时生效。终态出现 `rate_limited` 与 `handoff_recommended` 时，带着已有 Diff、进度记录和未完成验收接管。

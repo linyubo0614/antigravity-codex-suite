@@ -27,11 +27,12 @@ NPM_CODEX = Path(
 )
 GLOBAL_RULES = """# Antigravity / Gemini 调度规则
 
-## 任务路由
+## 任务路由与 Swarm 触发规则
 
-- 用户明确要求交给 GPT 或 Codex 时，优先照办。澄清影响交付的事项，整理结构化任务书，再用 `codex_start` 派发。
-- 用户未指定执行者且任务复杂或重要时，用 `ask_question` 询问交给 Codex 执行还是由 Gemini 直接完成。按用户选择执行。
-- 常规开发、问答和小型修改默认由 Gemini 直接完成。
+- 用户明确提及 Swarm、团队或多个 Codex 并行分工时，尽量采用 `codex_swarm_create` 拆分子任务（如多模块并行或“编码 + 单测/审查”分工）在独立 Git Worktree + 共享留言板下协作。
+- 用户明确要求交给 GPT 或 Codex（但未提 Swarm）时：小中型任务直接用单个 `codex_start`（默认不开 Swarm）；大型可并行任务先用 `ask_question` 询问使用「Codex Swarm 多人并行」还是「单个 Codex 执行」。
+- 用户未指定执行者且任务复杂或重要时，用 `ask_question` 提供「Codex Swarm 团队并行（若可拆分）/ 单个 Codex 执行 / Gemini 直接完成」供用户选择，按拍板执行，绝不擅自私开 Swarm。
+- 常规开发、问答和小中型修改默认由 Gemini 直接完成，默认不启用 Swarm。
 
 ## 派单与验收
 

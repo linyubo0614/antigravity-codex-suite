@@ -195,11 +195,11 @@ python scripts/install.py --uninstall all
 | :--- | :--- |
 | 普通提问 / 日常小改（不提 GPT） | **Gemini 直接完成**，响应最快、不闲置 Gemini 额度 |
 | “把这个重构**交给 GPT** 写，顺便跑完单测” | Gemini 澄清边界 → 编译任务书 → 调 `codex_start` 异步派单 → 增量播报 → 读真实 Diff 四段式人话讲解 |
-| “这个核心模块**很复杂、不能出错**，帮我改一下” | Gemini 识别高复杂度，**主动弹 `ask_question`** 让你一键决定交给 Codex 还是 Gemini 直接做 |
+| “这个核心模块**很复杂、不能出错**，帮我改一下” | Gemini 识别大任务，**主动弹 `ask_question`** 让你一键选：**Codex Swarm 团队并行** / **单个 Codex** / **Gemini 直接做**（小任务默认不开 Swarm 省额度） |
+| “**用 Swarm / 拉个 Codex 团队**帮我改这个需求” | 只要口令提及 Swarm / 团队，**尽量启用 `codex_swarm_create`** 拆分角色（如施工 + 单测/审查）在独立 Git Worktree 并发协作、共享留言板实时互通，完工后冲突预检安全合并 |
 | “**让 GPT 帮我查一下 / 审查一下**这个仓库有没有隐患” | 自动以 `sandbox="read-only"` 派发只读任务（即使在空白非 Git 对话也能直接跑通） |
 | “**看看有哪些 GPT 模型**” / “**以后默认用 `gpt-6.2-astra` 高推理**” | 调用 `codex_list_models` / `codex_set_defaults` 查询或落盘共享默认偏好，与「Codex 对话」面板顶栏下拉框双向同步（不改动 `config.toml`） |
 | “**这次用 `gpt-6.2-sol` `ultra` 让 Codex 深度排查**” | 按 **本次口令 > 面板/共享偏好 > Codex `config.toml`** 三级优先级仅对本次任务生效，并在回放顶部标记实际模型与强度 |
-| “**起一个 Codex Swarm 团队**：一个改后端、一个补单测，互相通气” | 调 `codex_swarm_create` 在独立 Git Worktree 并发拉起多个 Codex，共享留言板实时互通契约，完工后冲突预检并安全合并 |
 | “**把刚才那次任务安全回滚**” / 在面板点「一键安全回滚」 | 严格安全预检是否会覆盖后续手改代码，自动备份当前补丁后反向还原，有冲突立即拦截绝不误删 |
 | 需要临时锁定“绝不让 Gemini 改业务代码” | 设置环境变量 `ENFORCE_ORCHESTRATOR_STRICT=1` 或在工作区根目录新建 `.codex/strict_mode.lock` 启用严格写保护 Hook |
 
