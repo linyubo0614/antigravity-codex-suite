@@ -21,26 +21,6 @@ const context = {
   URLSearchParams
 };
 
-const demo = read("docs/demo.html").split("<script>")[1].split("</script>")[0];
-get("#count").value = "20";
-get("#editor").hidden = true;
-runInNewContext(demo, {...context});
-assert.match(get("#score").textContent, /2\/4/);
-get("#next").onclick();
-assert.match(get("#score").textContent, /4\/4/);
-get("#rollback").onclick();
-assert.match(get("#title").textContent, /Ready/);
-get("#editBtn").onclick();
-get("#example").onclick();
-get("#save").onclick();
-assert.match(get("#score").textContent, /3\/4/);
-get("#rollback").onclick();
-assert.match(get("#title").textContent, /blocked/);
-get("#close").onclick();
-get("#lang").onclick();
-get("#rollback").onclick();
-assert.match(get("#title").textContent, /拦截/);
-
 // Expose the private functions in the test VM only, before network initialization.
 function panel(file, before, bindings) {
   const source = read(file);
@@ -77,4 +57,4 @@ const report = history.shareReport({events:[], prompt:"private", report:{
 assert.doesNotMatch(report, /private/);
 assert.match(report, /js × 1/);
 assert.match(report, /Passed/);
-console.log("Demo, language, draft recovery, quota threshold and report privacy checks passed.");
+console.log("Draft recovery, quota threshold and report privacy checks passed.");

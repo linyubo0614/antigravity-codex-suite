@@ -11,12 +11,7 @@
 [![Antigravity](https://img.shields.io/badge/Google%20Antigravity-MCP%20%2B%20Native%20Sidecar-f97316.svg)](#组件一览两个插件充分解耦按需可选)
 [![Codex CLI](https://img.shields.io/badge/OpenAI%20Codex-0.154%2B%20Verified-10a37f.svg)](#前置要求)
 
-
 [核心理念](#为什么需要这套组合11--2-的双模型互补) · [实机效果](#实机效果预览) · [Agent 一键安装](#方式一让-antigravity-agent-帮你一键安装推荐) · [命令行安装](#方式二手动命令行安装) · [日常口令](#日常使用口令速查) · [常见问题](#常见问题与排错)
-
-**[下载交互 Demo（ZIP）](https://github.com/linyubo0614/antigravity-codex-suite/raw/refs/heads/main/docs/demo.zip)** · 解压后双击 `demo.html`，免安装、免登录。
-
-![下载交互 Demo（ZIP）](./docs/images/demo-zh.png)
 
 </div>
 
@@ -26,7 +21,6 @@
 - **验收报告**　在 Codex 对话的交付卡片点击「分享验收报告」，补充说明，复制或下载 Markdown。默认只含状态、文件类型与数量、测试结果和问题计数。原有「复制 PR 描述」会包含路径和命令。
 - **任务草稿**　在额度面板展开「Codex 任务草稿与额度提醒」。本机浏览器存储仅保存一份明文草稿，手动保存会覆盖旧稿。面板可见且拿到实时数据时，5 小时余量 ≥15% 且周余量 ≥10% 会在面板内提醒。手动复制继续，不自动派单。切换来源、清除存储或更换宿主可能丢失草稿。
 - **语言**　两个面板顶部均可切换 English / 中文。切换会刷新页面，请先保存编辑内容。原始任务、终端输出和模型回复保留原文。
-- **离线演示**　[源码](docs/demo.html) 使用浏览器内置样例计算结果，模拟手动改动对回滚预检的影响，不读取你的仓库。
 
 ### 安装与版本检查
 

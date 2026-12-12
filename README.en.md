@@ -11,12 +11,7 @@
 [![Antigravity](https://img.shields.io/badge/Google%20Antigravity-MCP%20%2B%20Native%20Sidecar-f97316.svg)](#components-optional--decoupled)
 [![Codex CLI](https://img.shields.io/badge/OpenAI%20Codex-0.154%2B%20Verified-10a37f.svg)](#prerequisites)
 
-
 [Why 1+1 > 2](#why-this-suite-11--2-synergy) · [Screenshots](#screenshots) · [Install via Agent](#option-1-let-antigravity-install-it-for-you-recommended) · [CLI Install](#option-2-manual-cli-installation) · [Daily Prompts](#daily-workflow-cheat-sheet) · [FAQ](#faq--troubleshooting)
-
-**[Download the interactive demo (ZIP)](https://github.com/linyubo0614/antigravity-codex-suite/raw/refs/heads/main/docs/demo.zip)** · Unzip and open `demo.html` in a browser. No installation or sign-in.
-
-![Download the interactive demo (ZIP)](./docs/images/demo-en.png)
 
 </div>
 
@@ -26,7 +21,6 @@
 - **Share report** — From a delivery card, preview, edit and copy or save Markdown. Defaults include only status, file counts by type, test outcome and issue counts. The separate PR description includes paths and commands.
 - **Codex draft & quota reminder** — Save one plain-text draft in local browser storage. Saving replaces the previous draft. With the panel visible, a live reading of at least 15% (5h) and 10% (weekly) prompts you to copy the task back into Gemini. No automatic dispatch. Changing origins or clearing site data can lose drafts.
 - **Language** — Switch between English and 中文 in either panel. Save edits before reloading. Original task text, terminal output and model responses stay unchanged.
-- **Offline demo** — [Source](docs/demo.html). Browser-only sample calculations and simulated rollback checks. No repository access.
 
 ### Installation and version checks
 
