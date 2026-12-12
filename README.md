@@ -14,7 +14,9 @@
 
 [核心理念](#为什么需要这套组合11--2-的双模型互补) · [实机效果](#实机效果预览) · [Agent 一键安装](#方式一让-antigravity-agent-帮你一键安装推荐) · [命令行安装](#方式二手动命令行安装) · [日常口令](#日常使用口令速查) · [常见问题](#常见问题与排错)
 
-**[下载交互 Demo](https://github.com/linyubo0614/antigravity-codex-suite/raw/refs/heads/main/docs/demo.html)** · 单文件，下载后用浏览器打开，免安装、免登录。
+**[下载交互 Demo（ZIP）](https://github.com/linyubo0614/antigravity-codex-suite/raw/refs/heads/main/docs/demo.zip)** · 解压后双击 `demo.html`，免安装、免登录。
+
+![下载交互 Demo（ZIP）](./docs/images/demo-zh.png)
 
 </div>
 

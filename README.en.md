@@ -14,7 +14,9 @@
 
 [Why 1+1 > 2](#why-this-suite-11--2-synergy) · [Screenshots](#screenshots) · [Install via Agent](#option-1-let-antigravity-install-it-for-you-recommended) · [CLI Install](#option-2-manual-cli-installation) · [Daily Prompts](#daily-workflow-cheat-sheet) · [FAQ](#faq--troubleshooting)
 
-**[Download the interactive demo](https://github.com/linyubo0614/antigravity-codex-suite/raw/refs/heads/main/docs/demo.html)** · Open the HTML file in your browser. No installation or sign-in.
+**[Download the interactive demo (ZIP)](https://github.com/linyubo0614/antigravity-codex-suite/raw/refs/heads/main/docs/demo.zip)** · Unzip and open `demo.html` in a browser. No installation or sign-in.
+
+![Download the interactive demo (ZIP)](./docs/images/demo-en.png)
 
 </div>
 

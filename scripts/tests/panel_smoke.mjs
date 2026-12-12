@@ -7,7 +7,7 @@ const read = file => readFileSync(new URL("../../" + file, import.meta.url), "ut
 const elements = new Map();
 function get(id) {
   if (!elements.has(id)) elements.set(id, {
-    dataset: {}, setAttribute() {}, addEventListener() {}, querySelector: get,
+    dataset: {}, setAttribute() {}, focus() {}, showModal() {}, close() {}, addEventListener() {}, querySelector: get,
     replaceChildren(...children) { this.children = children; },
   });
   return elements.get(id);
@@ -22,15 +22,24 @@ const context = {
 };
 
 const demo = read("docs/demo.html").split("<script>")[1].split("</script>")[0];
+get("#count").value = "20";
+get("#editor").hidden = true;
 runInNewContext(demo, {...context});
-assert.match(get("pre").textContent, /FAIL/);
-for (let i=0; i<3; i++) get("#next").onclick();
-assert.match(get("output").textContent, /Ready/);
-get("#edit").checked = true;
-get("#edit").onchange();
-assert.match(get("output").textContent, /Blocked/);
+assert.match(get("#score").textContent, /2\/4/);
+get("#next").onclick();
+assert.match(get("#score").textContent, /4\/4/);
+get("#rollback").onclick();
+assert.match(get("#title").textContent, /Ready/);
+get("#editBtn").onclick();
+get("#example").onclick();
+get("#save").onclick();
+assert.match(get("#score").textContent, /3\/4/);
+get("#rollback").onclick();
+assert.match(get("#title").textContent, /blocked/);
+get("#close").onclick();
 get("#lang").onclick();
-assert.match(get("output").textContent, /拦截/);
+get("#rollback").onclick();
+assert.match(get("#title").textContent, /拦截/);
 
 // Expose the private functions in the test VM only, before network initialization.
 function panel(file, before, bindings) {
