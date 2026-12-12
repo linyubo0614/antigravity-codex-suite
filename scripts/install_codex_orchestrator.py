@@ -29,6 +29,8 @@ GLOBAL_RULES = """# Antigravity / Gemini 调度规则
 
 ## 任务路由与 Swarm 触发规则
 
+- **审查请求优先匹配**：只在代码审查语境按 codex-orchestrator 技能处理。普通审查由 Gemini 只读检查，“让 GPT 看看”用只读 codex_review_diff，“双模型审查”独立复核，“严格审查”额外传 strict=true。“再检查一遍”按上次模式复查。审查不写文件。
+- **审查后续**：“修复第一个问题 / 全部修复”先核对本会话最新报告、编号、仓库与 Diff 指纹，再按范围修复。不明确时先询问。“撤销刚才的修改”仅做回滚预检，确认后再执行。
 - 用户明确提及 Swarm、团队或多个 Codex 并行分工时，尽量采用 `codex_swarm_create` 拆分子任务（如多模块并行或“编码 + 单测/审查”分工）在独立 Git Worktree + 共享留言板下协作。
 - 用户明确要求交给 GPT 或 Codex（但未提 Swarm）时：小中型任务直接用单个 `codex_start`（默认不开 Swarm）；大型可并行任务先用 `ask_question` 询问使用「Codex Swarm 多人并行」还是「单个 Codex 执行」。
 - 用户未指定执行者且任务复杂或重要时，用 `ask_question` 提供「Codex Swarm 团队并行（若可拆分）/ 单个 Codex 执行 / Gemini 直接完成」供用户选择，按拍板执行，绝不擅自私开 Swarm。

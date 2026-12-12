@@ -1056,6 +1056,117 @@
     void loadDetail(id);
   }
 
+  function bindReviewActions() {
+    const toggle = byId("review-enable");
+    const bar = byId("review-actions");
+    const dialog = byId("review-dialog");
+    if (!toggle || !bar || !dialog?.showModal) return;
+    const storageKey = "acs.reviewButtons.v1";
+    const actions = [byId("review-start"), byId("review-fix"), byId("review-again")];
+    const ids = byId("review-ids");
+    const output = byId("review-text");
+    const error = byId("review-error");
+    const confirm = byId("review-confirm");
+    const host = window.sidecar;
+    const conversation = host?.conversationId;
+    const canSend = Boolean(conversation && typeof host?.agent?.sendMessage === "function");
+    let pending = false;
+
+    byId("review-label").textContent = ui("审查按钮", "Review buttons");
+    actions[0].textContent = ui("双模型审查", "Dual review");
+    actions[1].textContent = ui("修复问题", "Fix findings");
+    actions[2].textContent = ui("重新审查", "Review again");
+    byId("review-context").textContent = canSend
+      ? ui("发送至当前 Gemini 会话，使用当前工作区", "Uses the active Gemini conversation and workspace")
+      : ui("未连接会话，可复制指令到 Gemini", "No conversation attached. Copy a prompt to Gemini.");
+    byId("review-close").textContent = ui("取消", "Cancel");
+    byId("review-ids-label").textContent = ui("问题编号（逗号分隔）", "Finding numbers (comma-separated)");
+    toggle.checked = false;
+    try { toggle.checked = localStorage.getItem(storageKey) === "on"; } catch {}
+    bar.hidden = !toggle.checked;
+    toggle.addEventListener("change", () => {
+      bar.hidden = !toggle.checked;
+      if (bar.hidden && dialog.open) dialog.close();
+      try { localStorage.setItem(storageKey, toggle.checked ? "on" : "off"); }
+      catch { setNotice(ui("本次打开期间生效", "Preference applies to this view only"), 3000); }
+    });
+
+    function showPrompt(message, failed) {
+      byId("review-title").textContent = ui("复制到 Gemini", "Copy to Gemini");
+      byId("review-description").textContent = failed
+        ? ui("未确认发送成功。先检查当前对话，避免重复派单。", "Delivery unconfirmed. Check the conversation before retrying.")
+        : ui("在目标项目的 Gemini 对话中粘贴并发送。", "Paste into Gemini in the target project.");
+      byId("review-choices").hidden = true;
+      output.hidden = false;
+      output.value = message;
+      error.textContent = "";
+      confirm.textContent = ui("复制指令", "Copy prompt");
+      if (!dialog.open) dialog.showModal();
+      output.select();
+    }
+
+    async function dispatch(message) {
+      if (!toggle.checked || pending) return;
+      if (!canSend || host.conversationId !== conversation) return showPrompt(message, false);
+      pending = true;
+      for (const button of actions) button.disabled = true;
+      if (dialog.open) dialog.close();
+      try {
+        const result = await host.agent.sendMessage(message, conversation);
+        if (result?.error || result?.success === false) throw new Error("Delivery failed");
+        setNotice(ui("已发送，请在 Gemini 当前会话查看结果。", "Sent. See the active Gemini conversation for results."), 5000);
+      } catch {
+        if (toggle.checked) showPrompt(message, true);
+      } finally {
+        pending = false;
+        for (const button of actions) button.disabled = false;
+      }
+    }
+
+    actions[0].onclick = () => dispatch(ui(
+      "双模型审查当前工作区的 Git 改动。请用 codex_review_diff，只读审查，按严重程度编号汇总。",
+      "Dual review the current workspace diff using codex_review_diff. Read only. Number findings by severity."));
+    actions[2].onclick = () => dispatch(ui(
+      "重新审查当前工作区的 Git 改动。用 codex_review_diff 重新做双模型只读审查，核对上次问题并列出新增问题。",
+      "Review again using codex_review_diff. Run a fresh read-only dual review, verify prior findings and list new ones."));
+    actions[1].onclick = () => {
+      if (!toggle.checked || pending) return;
+      byId("review-title").textContent = actions[1].textContent;
+      byId("review-description").textContent = ui(
+        "按当前 Gemini 会话最新审查报告的编号修复。确认后可修改工作区文件。",
+        "Use finding numbers from the latest review in this Gemini conversation. Confirming allows workspace edits.");
+      error.textContent = "";
+      byId("review-choices").hidden = false;
+      output.hidden = true;
+      ids.value = "";
+      confirm.textContent = canSend ? ui("确认修复", "Confirm fix") : ui("生成指令", "Prepare prompt");
+      dialog.showModal();
+      ids.focus();
+    };
+    byId("review-close").onclick = () => dialog.close();
+    byId("review-form").onsubmit = async event => {
+      event.preventDefault();
+      if (!toggle.checked || pending) return;
+      if (!output.hidden) {
+        if (await copyText(output.value, ui("指令已复制", "Prompt copied"))) dialog.close();
+        else output.select();
+        return;
+      }
+      const numbers = ids.value.trim().replaceAll("，", ",").split(",").map(s => s.trim());
+      if (numbers.some(n => !/^[1-9]\d{0,3}$/.test(n))) {
+        error.textContent = ui("请输入正整数编号，例如 1, 3。", "Enter positive numbers, e.g. 1, 3.");
+        ids.focus();
+        return;
+      }
+      const selectedIds = [...new Set(numbers)].join(", ");
+      await dispatch(ui(
+        "只修复本会话最新审查报告中的问题 #" + selectedIds + "。先核对仓库和 Diff 指纹，报告缺失、过期或编号不明确时先询问，不要修改。",
+        "Fix only findings #" + selectedIds + " from the latest review in this conversation. Verify repository and diff fingerprint. Ask before editing if missing, stale or ambiguous."));
+    };
+  }
+
+  bindReviewActions();
+
   async function copyText(text, okMessage) {
     try {
       await navigator.clipboard.writeText(text);

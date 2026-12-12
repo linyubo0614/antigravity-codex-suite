@@ -2565,8 +2565,9 @@ STRING = {"type": "string"}
 BOOLEAN = {"type": "boolean"}
 WORKSPACE_TOOL_DEFINITIONS = [
     _tool_definition("review_diff", "Start an independent read-only Codex review of tracked changes vs HEAD. "
-                     "Gemini must independently verify findings. Use check_only to recheck the fingerprint.",
-                     ["cwd"], cwd=STRING, check_only=BOOLEAN),
+                     "Use for 双模型审查, 严格审查, 让 GPT 看看, dual review or Codex review. "
+                     "Use strict for deeper review and check_only to recheck the fingerprint without a job.",
+                     ["cwd"], cwd=STRING, check_only=BOOLEAN, strict=BOOLEAN),
     _tool_definition("rollback", "Preflight or reverse a completed job's saved patch.", ["job_id"],
                      job_id=STRING, dry_run={**BOOLEAN, "default": True}),
     _tool_definition("swarm_create", "Start up to six coordinated workers.", ["goal", "cwd", "workers"],
@@ -2687,6 +2688,8 @@ class StdioMcpServer:
         if name == "codex_set_defaults":
             return _save_model_prefs(args or {"model": "", "reasoning_effort": ""})
         if name == "codex_review_diff":
+            if any(type(args.get(flag, False)) is not bool for flag in ("strict", "check_only")):
+                raise ValueError("strict and check_only must be booleans")
             root = _git_root(self.manager._resolve_cwd(args["cwd"]))
             diff = _git(root, "diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD", "--").stdout
             fingerprint = hashlib.sha256(diff).hexdigest()
@@ -2702,6 +2705,12 @@ class StdioMcpServer:
                 "regression test. State limitations and unverified assumptions. If none, say so. "
                 "Leave changed_files empty and test_passed false. List only commands actually run."
             )
+            if args.get("strict"):
+                prompt += (
+                    " Strict review: trace changed APIs to callers, check boundaries, error recovery, "
+                    "concurrent access and resource ownership where applicable. Compare old and new behavior. "
+                    "Give a minimal counterexample or mark the concern unverified; include missing coverage."
+                )
             job = self.manager.start_job(prompt=prompt, cwd=str(root), sandbox="read-only",
                                          approval_policy="never", ephemeral=True)
             return {**job, **scope}

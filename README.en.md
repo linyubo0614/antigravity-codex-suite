@@ -15,9 +15,31 @@
 
 </div>
 
-## Using 1.2
+## 1.3 · Review code in plain language
 
-- **Dual review** — Ask Gemini to “Dual review my current diff using codex_review_diff. Report findings only.” Gemini and read-only Codex inspect staged and unstaged changes to tracked files against HEAD. Untracked files are excluded. Requires a Git repository with a commit. The orchestration skill directs Gemini to recheck the fingerprint and reconcile findings. Real reviews use model calls.
+Say **“Dual review my changes”** in Gemini in the target project. Then try **“Fix findings 1 and 3”** or **“Review again”**. No tool names or UI setup required.
+
+| Ask Gemini | Behavior |
+| --- | --- |
+| Quick review | Gemini inspects the code without starting a Codex job |
+| Ask Codex to review | Codex reviews the tracked diff in read-only mode |
+| Dual review | Gemini and Codex review independently, then Gemini merges and numbers findings by severity with attribution |
+| Strict review | Both also check callers, edge cases, error paths, concurrency and test coverage |
+| Fix finding 1 / Fix all findings | Verify the latest report and diff fingerprint before changing selected or all confirmed items |
+| Review again | Repeat the last mode and list resolved, outstanding and new findings |
+| Undo the last fix | Run rollback preflight first and wait for separate confirmation |
+
+### Optional review buttons (off by default)
+
+1. In the **Codex History** panel, check **Review buttons** at the top. The preference is local. Enabling it only reveals the toolbar.
+2. **Dual review** sends a request to the active Gemini conversation. Read the numbered report there. Its workspace determines the target, regardless of the selected history card.
+3. **Fix findings** accepts numbers such as `1, 3` and asks for confirmation before sending an edit request. **Review again** starts a fresh dual review.
+4. Uncheck to hide the toolbar. Natural language still works. If no conversation is attached, copy the prompt into Gemini. If delivery is uncertain, check the conversation before retrying.
+
+Requires a Git repository with a commit. The default scope is staged and unstaged changes to tracked files against HEAD, excluding untracked files. Reviews consume model quota. Keep follow-ups in the same conversation. Missing reports, ambiguous IDs or changed fingerprints require verification before edits. Buttons require the History panel. Natural language also works with the orchestrator installed without the panel.
+
+### Other features
+
 - **Share report** — From a delivery card, preview, edit and copy or save Markdown. Defaults include only status, file counts by type, test outcome and issue counts. The separate PR description includes paths and commands.
 - **Codex draft & quota reminder** — Save one plain-text draft in local browser storage. Saving replaces the previous draft. With the panel visible, a live reading of at least 15% (5h) and 10% (weekly) prompts you to copy the task back into Gemini. No automatic dispatch. Changing origins or clearing site data can lose drafts.
 - **Language** — Switch between English and 中文 in either panel. Save edits before reloading. Original task text, terminal output and model responses stay unchanged.
@@ -28,7 +50,7 @@ Run from the repository root. Preflight previews changes without writing plugins
 
 ```sh
 python scripts/install.py --preflight --all
-python scripts/install.py --all --require-version 1.2.0
+python scripts/install.py --all --require-version 1.3.0
 python scripts/install.py --versions
 python scripts/doctor.py --summary
 ```

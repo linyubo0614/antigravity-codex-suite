@@ -18,7 +18,7 @@ const context = {
               body: get("body"), documentElement: get("html") },
   location: { search: "" }, navigator: { language: "en" }, window: { addEventListener() {} },
   localStorage: { getItem: k => storage.get(k), setItem: (k,v) => storage.set(k,v), removeItem: k => storage.delete(k) },
-  URLSearchParams
+  URLSearchParams, clearTimeout, setTimeout: () => 1
 };
 
 // Expose the private functions in the test VM only, before network initialization.
@@ -57,4 +57,45 @@ const report = history.shareReport({events:[], prompt:"private", report:{
 assert.doesNotMatch(report, /private/);
 assert.match(report, /js × 1/);
 assert.match(report, /Passed/);
+// A fresh panel must never send prompts without both opt-in and a click.
+const sent = [];
+context.window.sidecar = {
+  conversationId: "active",
+  agent: { async sendMessage(text, id) { sent.push({text, id}); } },
+};
+const toggle = get("review-enable");
+toggle.addEventListener = (type, handler) => { toggle[type] = handler; };
+const dialog = get("review-dialog");
+dialog.showModal = () => { dialog.open = true; };
+dialog.close = () => { dialog.open = false; };
+const initReview = () => panel("codex-history-ui/sidecars/codex_history/app.js",
+  "  if (selected) screen(", "bindReviewActions");
+initReview();
+assert.equal(toggle.checked, false);
+assert.equal(get("review-actions").hidden, true);
+await get("review-start").onclick();
+assert.equal(sent.length, 0);
+toggle.checked = true;
+toggle.change();
+initReview();
+assert.equal(get("review-actions").hidden, false);
+assert.equal(sent.length, 0);
+await get("review-start").onclick();
+assert.equal(sent[0].id, "active");
+assert.match(sent[0].text, /codex_review_diff/);
+get("review-fix").onclick();
+const submit = () => get("review-form").onsubmit({ preventDefault() {} });
+get("review-ids").value = "0,1";
+await submit();
+assert.equal(sent.length, 1);
+get("review-ids").value = "1，3,1";
+await submit();
+assert.match(sent[1].text, /#1, 3 /);
+await get("review-again").onclick();
+assert.match(sent[2].text, /Review again/);
+toggle.checked = false;
+toggle.change();
+initReview();
+assert.equal(get("review-actions").hidden, true);
+console.log("Review toolbar opt-in and dispatch checks passed.");
 console.log("Draft recovery, quota threshold and report privacy checks passed.");

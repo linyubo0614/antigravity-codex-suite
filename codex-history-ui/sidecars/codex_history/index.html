@@ -32,11 +32,37 @@
           <span>低额降级</span>
         </label>
       </div>
+      <label class="downgrade-toggle">
+        <input id="review-enable" type="checkbox" autocomplete="off" aria-controls="review-actions">
+        <span id="review-label">审查按钮</span>
+      </label>
       <span id="live" class="live" hidden>任务运行中</span>
       <button type="button" id="language" class="refresh-btn">English</button>
-          <button id="refresh" type="button">刷新</button>
+      <button id="refresh" type="button">刷新</button>
     </div>
   </header>
+  <section id="review-actions" hidden>
+    <button type="button" id="review-start" class="btn-primary">双模型审查</button>
+    <button type="button" id="review-fix">修复问题</button>
+    <button type="button" id="review-again">重新审查</button>
+    <small id="review-context"></small>
+  </section>
+  <dialog id="review-dialog" class="share-dialog" aria-labelledby="review-title">
+    <form id="review-form">
+      <strong id="review-title"></strong>
+      <p id="review-description"></p>
+      <label id="review-choices">
+        <span id="review-ids-label"></span>
+        <input id="review-ids" autocomplete="off" maxlength="100" placeholder="1, 3">
+      </label>
+      <textarea id="review-text" readonly rows="4" hidden></textarea>
+      <div id="review-error" role="alert"></div>
+      <div class="workbench-box-actions">
+        <button type="submit" id="review-confirm" class="btn-primary"></button>
+        <button type="button" id="review-close"></button>
+      </div>
+    </form>
+  </dialog>
   <div id="quota-banner" class="quota-banner" role="status" hidden></div>
   <div id="notice" class="notice" role="status" hidden></div>
   <nav class="mobile-nav" aria-label="面板">

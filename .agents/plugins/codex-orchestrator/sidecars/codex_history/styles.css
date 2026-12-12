@@ -375,3 +375,15 @@ body[data-view="pane"][data-screen="detail"] .sidebar { display: none; }
 .share-dialog::backdrop { background:#10161980; }
 .share-dialog textarea { width:100%; max-height:55vh; }
 .top-actions { flex-wrap:wrap; }
+
+#review-actions {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .5rem;
+  padding: .55rem 1rem; background: var(--wash); border-bottom: 1px solid var(--edge);
+}
+#review-actions button { font-size: .9rem; }
+#review-context, #review-description { color: var(--subtle); }
+#review-form { display: grid; gap: .8rem; }
+#review-ids, #review-text { display: block; width: 100%; margin-top: .4rem; }
+#review-text { background: var(--paper); color: var(--ink); padding: .6rem; }
+#review-error { color: var(--danger); }
+#review-error:empty { display: none; }
