@@ -844,22 +844,23 @@ export async function rework(input, env = process.env) {
   return runOrchestrator("rework", { directory: job.directory, note: input.note.trim() }, env);
 }
 
-export async function getPrSummary(id, env = process.env) {
+export async function getPrSummary(id, env = process.env, lang = "zh") {
+  const label = (zh, en) => lang === "en" ? en : zh;
   const job = await jobEntry(id, env);
   const [{ summary, meta, report }, stats] = await Promise.all([
     readJob(job, true), readJobFile(job, "diff_stat.json"),
   ]);
   const diff = await readDiff(job, meta, report, env, false);
-  const lines = (items) => strings(items) && items.length ? items.map((item) => `- ${item}`).join("\n") : "无";
+  const lines = (items) => strings(items) && items.length ? items.map((item) => `- ${item}`).join("\n") : label("无", "None");
   const snapshotFiles = parseObject(stats)?.files;
   const changedFiles = strings(report?.changed_files) ? report.changed_files :
     Array.isArray(snapshotFiles) ? snapshotFiles.map((entry) => str(entry?.path)).filter(Boolean) : [];
   return { markdown: [
-    `# ${summary.title}`, str(report?.summary) || "任务没有结构化摘要。",
-    `模型 / 推理强度：${summary.model || "未知"} / ${summary.reasoning_effort || "未知"}`,
-    `## 改动文件\n\n${lines(changedFiles)}`,
-    `## 已执行的验收命令\n\n${lines(report?.commands_run)}`,
-    `## Diff 概览\n\n${diff.diff_stat ? diff.diff_stat.split("\n").map((line) => `    ${line}`).join("\n") : "无统计"}`,
+    `# ${summary.title}`, str(report?.summary) || label("任务没有结构化摘要。", "No structured summary."),
+    `${label("模型 / 推理强度：", "Model / effort: ")}${summary.model || label("未知", "Unknown")} / ${summary.reasoning_effort || label("未知", "Unknown")}`,
+    `## ${label("改动文件", "Changed files")}\n\n${lines(changedFiles)}`,
+    `## ${label("已执行的验收命令", "Verification commands")}\n\n${lines(report?.commands_run)}`,
+    `## ${label("Diff 概览", "Diff overview")}\n\n${diff.diff_stat ? diff.diff_stat.split("\n").map((line) => `    ${line}`).join("\n") : label("无统计", "No stats")}`,
   ].join("\n\n") + "\n" };
 }
 

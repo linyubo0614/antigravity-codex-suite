@@ -29,7 +29,7 @@ const job = async (params) => await getJob(params?.id) ?? { error: "找不到该
 const apiRoutes = new Map([
   ["/api/health", health], ["/api/jobs", jobs], ["/api/job", job], ["/api/models", () => getModelsInfo()],
   ["/api/diff", (input) => getDiff(input?.id)],
-  ["/api/pr-summary", (input) => getPrSummary(input?.id)],
+  ["/api/pr-summary", (input) => getPrSummary(input?.id, process.env, input?.lang)],
   ["/api/swarms", async () => ({ swarms: await listSwarms() })],
   ["/api/swarm", (input) => getSwarm(input?.id)],
 ]);

@@ -41,10 +41,13 @@
             }
         })
     }
-    & $python.Source -X utf8 (Join-Path $checkout 'scripts/install.py') @installerArgs
-    if ($LASTEXITCODE -ne 0) { throw "Suite installation failed with exit code $LASTEXITCODE." }
-    & $python.Source (Join-Path $checkout 'scripts/doctor.py')
-    $doctorStatus = $LASTEXITCODE
-    Write-Host 'Restart Antigravity to load the plugins.'
-    if ($doctorStatus -ne 0) { throw "Doctor reported failed checks (exit code $doctorStatus)." }
+    $scriptPath = Join-Path $checkout 'scripts/install.py'
+    $other = @($installerArgs | Where-Object { $_ -in @('--dry-run','--preflight','--versions','--version','--doctor','--fix','--uninstall','--help','-h') })
+    if (!$other.Count) {
+        & $python.Source -X utf8 $scriptPath --preflight @installerArgs
+        if ($LASTEXITCODE -ne 0) { throw 'Preflight failed. No plugin files written.' }
+    }
+    & $python.Source -X utf8 $scriptPath @installerArgs
+    if ($LASTEXITCODE -ne 0) { throw "Suite command failed with exit code $LASTEXITCODE." }
+    if (!$other.Count) { Write-Host 'Restart Antigravity to load the plugins. Run scripts/doctor.py for full diagnostics.' }
 }

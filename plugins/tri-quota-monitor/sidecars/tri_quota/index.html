@@ -25,7 +25,8 @@
 
           <div class="topbar-right">
             <div id="source-badges" class="source-badges" aria-label="数据源状态"></div>
-            <button id="refresh-btn" class="refresh-btn" type="button" title="强制刷新（10 秒防抖）">
+            <button type="button" id="language" class="refresh-btn">English</button>
+          <button id="refresh-btn" class="refresh-btn" type="button" title="强制刷新（10 秒防抖）">
               <svg
                 class="refresh-icon"
                 width="13"
@@ -93,6 +94,17 @@
           </article>
         </section>
 
+        <details class="draft-panel" id="draft-panel">
+          <summary id="draft-title"></summary>
+          <p id="draft-help"></p>
+          <textarea id="draft-text" rows="3" maxlength="12000"></textarea>
+          <div class="draft-actions">
+            <button type="button" id="draft-save" class="refresh-btn"></button>
+            <button type="button" id="draft-copy" class="refresh-btn"></button>
+            <button type="button" id="draft-clear" class="refresh-btn"></button>
+          </div>
+          <p id="draft-status" role="status" aria-live="polite"></p>
+        </details>
         <section id="banked-bar" class="banked-bar hidden"></section>
         </div>
 

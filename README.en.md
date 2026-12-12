@@ -10,11 +10,34 @@
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero%20%28Stdlib%20Only%29-0969da.svg)](#architecture)
 [![Antigravity](https://img.shields.io/badge/Google%20Antigravity-MCP%20%2B%20Native%20Sidecar-f97316.svg)](#components-optional--decoupled)
 [![Codex CLI](https://img.shields.io/badge/OpenAI%20Codex-0.154%2B%20Verified-10a37f.svg)](#prerequisites)
-[![Tests](https://img.shields.io/badge/Tests-76%20Passing-2ea44f.svg)](#development--tests)
+
 
 [Why 1+1 > 2](#why-this-suite-11--2-synergy) · [Screenshots](#screenshots) · [Install via Agent](#option-1-let-antigravity-install-it-for-you-recommended) · [CLI Install](#option-2-manual-cli-installation) · [Daily Prompts](#daily-workflow-cheat-sheet) · [FAQ](#faq--troubleshooting)
 
+**[Download the interactive demo](https://github.com/linyubo0614/antigravity-codex-suite/raw/refs/heads/main/docs/demo.html)** · Open the HTML file in your browser. No installation or sign-in.
+
 </div>
+
+## Using 1.2
+
+- **Dual review** — Ask Gemini to “Dual review my current diff using codex_review_diff. Report findings only.” Gemini and read-only Codex inspect staged and unstaged changes to tracked files against HEAD. Untracked files are excluded. Requires a Git repository with a commit. The orchestration skill directs Gemini to recheck the fingerprint and reconcile findings. Real reviews use model calls.
+- **Share report** — From a delivery card, preview, edit and copy or save Markdown. Defaults include only status, file counts by type, test outcome and issue counts. The separate PR description includes paths and commands.
+- **Codex draft & quota reminder** — Save one plain-text draft in local browser storage. Saving replaces the previous draft. With the panel visible, a live reading of at least 15% (5h) and 10% (weekly) prompts you to copy the task back into Gemini. No automatic dispatch. Changing origins or clearing site data can lose drafts.
+- **Language** — Switch between English and 中文 in either panel. Save edits before reloading. Original task text, terminal output and model responses stay unchanged.
+- **Offline demo** — [Source](docs/demo.html). Browser-only sample calculations and simulated rollback checks. No repository access.
+
+### Installation and version checks
+
+Run from the repository root. Preflight previews changes without writing plugins. For a reproducible build, check out a trusted full commit SHA in a separate clone and use the version guard.
+
+```sh
+python scripts/install.py --preflight --all
+python scripts/install.py --all --require-version 1.2.0
+python scripts/install.py --versions
+python scripts/doctor.py --summary
+```
+
+Replace `--all` in both commands with `--only tri-quota-monitor` or `--only codex-orchestrator` for one component. Version checks identify missing files, not content changes. The diagnostic summary omits paths and logs.
 
 ---
 
@@ -145,7 +168,7 @@ irm https://raw.githubusercontent.com/linyubo0614/antigravity-codex-suite/main/s
 curl -fsSL https://raw.githubusercontent.com/linyubo0614/antigravity-codex-suite/main/scripts/install.sh | bash
 ```
 
-> Automatically runs `scripts/doctor.py` (7 environment checks covering Python/Node/Git/Codex versions, Windows PowerShell 7 tip, and duplicate plugin backup collision checks). Run `python scripts/doctor.py --fix` to safely relocate conflicting backup folders.
+> One-line installers preflight selected dependencies and verify installed files. Run `python scripts/doctor.py` for full diagnostics. Add `--fix` to relocate conflicting backups.
 
 ### Option 3: Manual Clone & Selective CLI Installation
 

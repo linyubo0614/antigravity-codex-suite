@@ -370,3 +370,8 @@ body[data-view="pane"][data-screen="detail"] .sidebar { display: none; }
   .model-controls { flex: 1; min-width: 0; }
   .model-controls select { flex: 1 1 8rem; max-width: none; }
 }
+
+.share-dialog { width:min(540px,90vw); border:1px solid var(--edge); border-radius:14px; background:var(--surface); color:var(--ink); }
+.share-dialog::backdrop { background:#10161980; }
+.share-dialog textarea { width:100%; max-height:55vh; }
+.top-actions { flex-wrap:wrap; }

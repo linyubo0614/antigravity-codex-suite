@@ -22,6 +22,7 @@ import install_codex_orchestrator as orch_installer  # noqa: E402
 
 AVAILABLE_PLUGINS = ("codex-orchestrator", "tri-quota-monitor")
 QUOTA_PLUGIN = "tri-quota-monitor"
+SUITE_VERSION = "1.2.0"
 INSTALL_MANIFEST_FILE = ".install-manifest.json"
 QUOTA_RUNTIME_FILES = (
     "plugin.json",
@@ -49,6 +50,7 @@ def _manifest_payload(plugin_name: str, plugin_dir: Path, files: list[Path]) -> 
         {
             "installer": "antigravity-codex-suite",
             "schemaVersion": 1,
+            "suiteVersion": SUITE_VERSION,
             "plugin": plugin_name,
             "files": rel_files,
         }
@@ -237,6 +239,10 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PLUGIN",
         help="Safely uninstall installer-owned files for specific plugin(s) or 'all'.",
     )
+    mode.add_argument("--versions", action="store_true", help="Compare installed versions and check managed files.")
+    parser.add_argument("--preflight", action="store_true", help="Check dependencies and preview the plan without writing.")
+    parser.add_argument("--require-version", help="Abort before writes unless the installer version matches.")
+    parser.add_argument("--version", action="version", version=SUITE_VERSION)
     mode.add_argument("--doctor", action="store_true", help="Check the runtime and global plugins.")
     parser.add_argument("--fix", action="store_true", help="Run doctor and move duplicate plugin backups.")
     parser.add_argument(
@@ -282,9 +288,59 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def versions(root: Path, names: list[str]) -> int:
+    failed = False
+    print(f"Suite {SUITE_VERSION}")
+    for name in names:
+        folder = root / name
+        if folder.is_symlink():
+            raise ValueError(f"Refusing linked plugin directory: {name}")
+        if not folder.exists():
+            print(f"{name}: not installed")
+            continue
+        files = _read_manifest_files(folder)
+        if not files:
+            print(f"{name}: missing or invalid manifest")
+            failed = True
+            continue
+        manifest = json.loads((folder / INSTALL_MANIFEST_FILE).read_text(encoding="utf-8"))
+        version = manifest.get("suiteVersion", "legacy")
+        missing = []
+        for rel in files:
+            target = folder / rel
+            orch_installer.assert_within_root(target, folder)
+            if not target.is_file():
+                missing.append(rel)
+        print(f"{name}: {version} | {len(missing)} missing | "
+              + ("current" if version == SUITE_VERSION else "different version"))
+        for rel in missing:
+            print(f"  missing: {rel}")
+        failed |= bool(missing)
+    return int(failed)
+
+
+def preflight(args, selected: list[str]) -> bool:
+    from doctor import check_git, check_codex, version_check
+    checks = [version_check("python", (3, 10, 0), "Install Python 3.10+", args.python_exe or sys.executable)]
+    if "tri-quota-monitor" in selected or not args.without_history_ui:
+        checks.append(version_check("node", (18, 0, 0), "Install Node.js 18+", args.node_command))
+    if "codex-orchestrator" in selected:
+        checks.extend([check_git(), check_codex(args.codex_exe)])
+    for check in checks:
+        line = f"[{check['status']}] {check['name']} {check['message']} {check['suggestion']}"
+        sys.stdout.buffer.write((line.rstrip() + "\n").encode("utf-8"))
+    return all(c["status"] != "fail" for c in checks)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.require_version and args.require_version != SUITE_VERSION:
+        parser.error(f"Expected suite {args.require_version}, found {SUITE_VERSION}. Check out the requested revision first.")
+    if args.preflight and (args.uninstall or args.fix or args.doctor or args.versions):
+        parser.error("--preflight is for installation only")
+    if args.versions and args.fix:
+        parser.error("--versions cannot be used with --fix")
     if args.doctor or args.fix:
         if args.all or args.only or args.uninstall:
             parser.error("--fix cannot be combined with an install or uninstall mode")
@@ -294,6 +350,8 @@ def main(argv: list[str] | None = None) -> int:
 
         return run_doctor(fix=args.fix, plugins_dir=args.plugins_dir, codex_exe=args.codex_exe)
     if args.target == "workspace":
+        if args.versions:
+            parser.error("--versions applies to global installations only")
         if args.uninstall:
             parser.error("--uninstall only applies to --target global")
         if args.only and set(args.only) != {"codex-orchestrator"}:
@@ -309,8 +367,16 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     try:
+        if args.versions:
+            return versions(plugins_dir, list(AVAILABLE_PLUGINS))
         if args.uninstall:
             return _uninstall_plugins(args.uninstall, plugins_dir=plugins_dir, dry_run=args.dry_run)
+
+        selected = list(AVAILABLE_PLUGINS) if (args.all or not args.only) else list(dict.fromkeys(args.only))
+        if args.preflight:
+            args.dry_run = True
+            if not preflight(args, selected):
+                return 1
 
         if args.target == "workspace":
             ns = argparse.Namespace(
@@ -331,7 +397,6 @@ def main(argv: list[str] | None = None) -> int:
                 print("up-to-date (workspace codex-orchestrator)")
             return 0
 
-        selected = list(AVAILABLE_PLUGINS) if (args.all or not args.only) else list(dict.fromkeys(args.only))
         if not args.dry_run:
             plugins_dir.mkdir(parents=True, exist_ok=True)
         total_changes = 0
@@ -358,11 +423,15 @@ def main(argv: list[str] | None = None) -> int:
 
         summary = {
             "plugins_dir": str(plugins_dir),
+            "suite_version": SUITE_VERSION,
             "installed": selected,
             "without_history_ui": bool(args.without_history_ui),
             "dry_run": bool(args.dry_run),
             "changes": total_changes,
         }
+        if not args.dry_run and versions(plugins_dir, selected):
+            print("Files written but verification failed. Run install.py --versions.", file=sys.stderr)
+            return 1
         print(json.dumps(summary, ensure_ascii=False))
         return 0
     except (OSError, ValueError, SyntaxError) as exc:

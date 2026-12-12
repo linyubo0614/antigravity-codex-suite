@@ -10,11 +10,34 @@
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero%20%28Stdlib%20Only%29-0969da.svg)](#系统架构)
 [![Antigravity](https://img.shields.io/badge/Google%20Antigravity-MCP%20%2B%20Native%20Sidecar-f97316.svg)](#组件一览两个插件充分解耦按需可选)
 [![Codex CLI](https://img.shields.io/badge/OpenAI%20Codex-0.154%2B%20Verified-10a37f.svg)](#前置要求)
-[![Tests](https://img.shields.io/badge/Tests-76%20Passing-2ea44f.svg)](#本地开发与测试)
+
 
 [核心理念](#为什么需要这套组合11--2-的双模型互补) · [实机效果](#实机效果预览) · [Agent 一键安装](#方式一让-antigravity-agent-帮你一键安装推荐) · [命令行安装](#方式二手动命令行安装) · [日常口令](#日常使用口令速查) · [常见问题](#常见问题与排错)
 
+**[下载交互 Demo](https://github.com/linyubo0614/antigravity-codex-suite/raw/refs/heads/main/docs/demo.html)** · 单文件，下载后用浏览器打开，免安装、免登录。
+
 </div>
+
+## 1.2 使用指南
+
+- **双模型审查**　在 Gemini 输入「请用 codex_review_diff 双模型审查当前 Diff，只报告问题」。Gemini 和只读 Codex 分别审查已跟踪文件相对 HEAD 的改动，含暂存和未暂存，不含未跟踪文件。需要已有提交的 Git 仓库。Gemini 按技能说明复核指纹并汇总意见。实际审查会调用模型。
+- **验收报告**　在 Codex 对话的交付卡片点击「分享验收报告」，补充说明，复制或下载 Markdown。默认只含状态、文件类型与数量、测试结果和问题计数。原有「复制 PR 描述」会包含路径和命令。
+- **任务草稿**　在额度面板展开「Codex 任务草稿与额度提醒」。本机浏览器存储仅保存一份明文草稿，手动保存会覆盖旧稿。面板可见且拿到实时数据时，5 小时余量 ≥15% 且周余量 ≥10% 会在面板内提醒。手动复制继续，不自动派单。切换来源、清除存储或更换宿主可能丢失草稿。
+- **语言**　两个面板顶部均可切换 English / 中文。切换会刷新页面，请先保存编辑内容。原始任务、终端输出和模型回复保留原文。
+- **离线演示**　[源码](docs/demo.html) 使用浏览器内置样例计算结果，模拟手动改动对回滚预检的影响，不读取你的仓库。
+
+### 安装与版本检查
+
+在仓库根目录运行。预检只预览，确认后再执行安装。要固定构建，请在独立副本检出可信的完整提交 SHA，并使用版本保护参数。
+
+```sh
+python scripts/install.py --preflight --all
+python scripts/install.py --all --require-version 1.2.0
+python scripts/install.py --versions
+python scripts/doctor.py --summary
+```
+
+单独安装可把前两条命令中的 `--all` 换成 `--only tri-quota-monitor` 或 `--only codex-orchestrator`。版本检查列出缺失文件，不校验内容。诊断摘要不含路径或日志。
 
 ---
 
@@ -35,7 +58,7 @@
 | **GPT 模型与推理强度切换** | 派单只能写死默认模型，想换模型或调推理强度得手动改配置文件 | **双通道自由选模型**：在「Codex 对话」顶栏下拉框一键选模型与推理强度，或直接口令指定；动态读本地账号可用模型，**不改 `config.toml`** |
 | **多 Worker 并行与同伴互通** | 单线程派单效率受限，多 AI 并行容易互相踩文件 | **Codex Swarm 团队协作**：1 个 Gemini 同时指挥多个 Codex 在独立 Git Worktree 并发施工，内置共享留言板实时互通契约，合并前自动累计冲突预检 |
 | **安全验收与一键后悔药** | 怕 AI 改乱代码难回滚，看完改动还得切终端查 Diff | **可视化 Diff 工作台 + 严格安全回滚**：交付卡片内嵌红绿 Diff 与 L1 验收清单，回滚前自动留补丁备份并拦截覆盖用户手改代码，支持批注返工与一键复制 PR 描述 |
-| **额度监控与效率复盘** | Gemini、Claude/GPT、Codex 额度散落各处，低额度撞限流卡死 | **三模型额度 + 低额降级 + ROI 账单**：同屏看三模型余量与重置倒计时，低额自动降级推理强度与限流接管，内置本地零隐私风险的效率与模型性价比账单 |
+| **额度监控与效率复盘** | Gemini、Claude/GPT、Codex 额度散落各处，低额度撞限流卡死 | **三模型额度 + 低额降级 + ROI 账单**：同屏看三模型余量与重置倒计时，低额自动降级推理强度与限流接管，内置本地本机存储的效率与模型性价比账单 |
 
 > [!TIP]
 > **相辅相成的闭环**：Gemini 负责把你的自然语言翻译成“GPT 适合的高质量工程任务书”，Codex 负责以严谨的工程态度把代码与测试做到位，最后再由 Gemini 验收并用自然中文讲给你听——**兼具 Gemini 的可沟通性与 GPT 的严谨性**。
@@ -145,7 +168,7 @@ irm https://raw.githubusercontent.com/linyubo0614/antigravity-codex-suite/main/s
 curl -fsSL https://raw.githubusercontent.com/linyubo0614/antigravity-codex-suite/main/scripts/install.sh | bash
 ```
 
-> 装完自动运行 `doctor.py` 做 7 项环境体检（检测 Python/Node/Git/Codex 版本、PowerShell 7 编码提示、插件重名备份冲突等）；如需一键自动移出冲突备份目录，执行 `python scripts/doctor.py --fix`。
+> 一键脚本先检查所选组件依赖，写入后校验安装清单。完整诊断运行 `python scripts/doctor.py`，处理重名备份可加 `--fix`。
 
 ### 方式三：手动克隆与按需安装
 

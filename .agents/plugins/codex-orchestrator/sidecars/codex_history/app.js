@@ -1,5 +1,75 @@
 (() => {
   "use strict";
+  const langKey = "acs.language";
+  let english = !/^zh/i.test(globalThis.navigator?.language || "zh");
+  try {
+    const choice = localStorage.getItem(langKey);
+    if (choice) english = choice === "en";
+  } catch { /* Storage may be disabled by the host. */ }
+  function hasStoredLanguage() {
+    try { return !!localStorage.getItem(langKey); } catch { return false; }
+  }
+  const languageOverride = globalThis.location?.hash?.match(/^#acs-(en|zh)$/);
+  if (languageOverride) english = languageOverride[1] === "en";
+  const ui = (zh, en) => english ? en : zh;
+  const langButton = document.getElementById("language");
+  if (langButton?.addEventListener) {
+    langButton.textContent = ui("English", "中文");
+    langButton.addEventListener("click", () => {
+      try {
+        localStorage.setItem(langKey, ui("en", "zh"));
+      } catch { /* Fall back to a URL fragment in storage-restricted views. */ }
+      if (languageOverride || !hasStoredLanguage()) location.hash = "#acs-" + ui("en", "zh");
+      location.reload();
+    });
+  }
+  // Translate only the initial shell, before rendering any user or model text.
+  if (english && document.documentElement?.querySelectorAll) {
+    document.documentElement.lang = "en";
+    const labels = {
+      "Codex 对话": "History",
+      "面板视图": "Panel view",
+      "对话回放": "Replay",
+      "Swarm 团队": "Swarm",
+      "默认 Codex 模型设置": "Default Codex settings",
+      "默认模型": "Default model",
+      "派发新任务时默认使用的 Codex 模型": "Default model for new tasks",
+      "加载模型…": "Loading models…",
+      "推理强度": "Reasoning effort",
+      "派发新任务时默认使用的推理强度": "Default reasoning effort for new tasks",
+      "跟随默认": "Default",
+      "5 小时余量低于 15% 或周余量低于 10% 时自动降级推理强度": "Reduce effort below 15% (5h) or 10% (weekly)",
+      "低额降级": "Auto reduce",
+      "任务运行中": "Running",
+      "刷新": "Refresh",
+      "面板": "Panels",
+      "任务列表": "Jobs",
+      "搜索任务": "Find jobs",
+      "搜索任务、目录或会话": "Search tasks, folders or sessions",
+      "筛选状态": "Filter by status",
+      "全部状态": "All statuses",
+      "运行中": "Running",
+      "已完成": "Completed",
+      "失败": "Failed",
+      "已取消": "Cancelled",
+      "受阻": "Blocked",
+      "待澄清": "Needs input",
+      "正在读取任务…": "Loading jobs…",
+      "选择任务查看对话。": "Select a job to view the conversation."
+    };
+    for (const el of document.documentElement.querySelectorAll("*")) {
+      for (const attr of ["title", "placeholder", "aria-label"]) {
+        const value = el.getAttribute(attr);
+        if (Object.hasOwn(labels, value)) el.setAttribute(attr, labels[value]);
+      }
+      for (const node of el.childNodes) {
+        if (node.nodeType !== 3) continue;
+        const key = node.data.trim();
+        if (Object.hasOwn(labels, key)) node.data = node.data.replace(key, labels[key]);
+      }
+    }
+  }
+
 
   const byId = (id) => document.getElementById(id);
   const list = byId("job-list");
@@ -44,41 +114,41 @@
   });
 
   const statusLabels = new Map([
-    ["running", "运行中"], ["completed", "已完成"], ["failed", "失败"],
-    ["cancelled", "已取消"], ["blocked", "受阻"], ["needs_clarification", "待澄清"],
+    ["running", ui("运行中", "Running")], ["completed", ui("已完成", "Completed")], ["failed", ui("失败", "Failed")],
+    ["cancelled", ui("已取消", "Cancelled")], ["blocked", ui("受阻", "Blocked")], ["needs_clarification", ui("待澄清", "Needs input")],
   ]);
   const effortLabels = new Map([
-    ["minimal", "minimal · 极简"], ["low", "low · 低"], ["medium", "medium · 中"],
-    ["high", "high · 高"], ["xhigh", "xhigh · 极高"], ["max", "max · 最大"], ["ultra", "ultra · 极限"],
+    ["minimal", ui("minimal · 极简", "minimal")], ["low", ui("low · 低", "low")], ["medium", ui("medium · 中", "medium")],
+    ["high", ui("high · 高", "high")], ["xhigh", ui("xhigh · 极高", "xhigh")], ["max", ui("max · 最大", "max")], ["ultra", ui("ultra · 极限", "ultra")],
   ]);
   const fallbackEfforts = ["low", "medium", "high", "xhigh", "max", "ultra"];
   const effortLabel = (value) => effortLabels.get(value) ?? value;
   const boardKindLabels = new Map([
-    ["update", "进展"], ["contract", "契约"], ["question", "提问"], ["handoff", "交接"], ["blocker", "阻塞"],
+    ["update", ui("进展", "Update")], ["contract", ui("契约", "Contract")], ["question", ui("提问", "Question")], ["handoff", ui("交接", "Handoff")], ["blocker", ui("阻塞", "Blocker")],
   ]);
   const labels = new Map([
-    ["thread.started", "会话开始"], ["agent_message", "Codex"],
-    ["command_execution", "命令"], ["file_change", "文件改动"],
-    ["web_search", "网页搜索"], ["mcp_tool_call", "MCP 工具"],
-    ["error", "错误 / 重连"], ["turn.completed", "轮次结束"],
+    ["thread.started", ui("会话开始", "Session started")], ["agent_message", "Codex"],
+    ["command_execution", ui("命令", "Command")], ["file_change", ui("文件改动", "File changes")],
+    ["web_search", ui("网页搜索", "Web search")], ["mcp_tool_call", ui("MCP 工具", "MCP tool")],
+    ["error", ui("错误 / 重连", "Error / reconnect")], ["turn.completed", ui("轮次结束", "Turn ended")],
   ]);
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   const format = (value) => typeof value === "object" && value !== null
     ? JSON.stringify(value, null, 2) : String(value ?? "");
   const pre = (value) => `<pre>${esc(format(value))}</pre>`;
-  const number = new Intl.NumberFormat("zh-CN");
-  const date = new Intl.DateTimeFormat("zh-CN", {
+  const number = new Intl.NumberFormat(ui("zh-CN", "en-US"));
+  const date = new Intl.DateTimeFormat(ui("zh-CN", "en-US"), {
     month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
   });
   const time = (value) => Number.isFinite(Date.parse(value)) ? date.format(new Date(value)) : "—";
   const duration = (seconds) => {
     if (seconds == null) return "—";
     const total = Math.floor(seconds);
-    return total < 60 ? `${total} 秒` : `${Math.floor(total / 60)} 分 ${total % 60} 秒`;
+    return total < 60 ? `${total} ${ui("秒", "sec")}` : `${Math.floor(total / 60)} ${ui("分", "min")} ${total % 60} ${ui("秒", "sec")}`;
   };
   const badge = (value) => {
-    const label = statusLabels.get(value) ?? value ?? "未知";
+    const label = statusLabels.get(value) ?? value ?? ui("未知", "Unknown");
     return `<span class="badge" data-state="${esc(value)}">${esc(label)}</span>`;
   };
   function disclosure(key, title, content) {
@@ -86,8 +156,8 @@
   }
 
   const reportFields = [
-    ["changed_files", "改动文件"], ["commands_run", "执行命令"],
-    ["blockers", "阻塞项"], ["questions_for_user", "待确认问题"],
+    ["changed_files", ui("改动文件", "Changed files")], ["commands_run", ui("执行命令", "Commands run")],
+    ["blockers", ui("阻塞项", "Blockers")], ["questions_for_user", ui("待确认问题", "Open questions")],
   ];
   const reportScalars = ["status", "summary", "test_passed"];
   const reportKeys = [...reportScalars, ...reportFields.map(([key]) => key)];
@@ -271,6 +341,61 @@
     }
   }
 
+  const apiErrors = new Map([
+    [
+      "找不到该任务",
+      "Job not found"
+    ],
+    [
+      "找不到支持安全操作的 Codex Orchestrator 后端",
+      "Orchestrator backend unavailable"
+    ],
+    [
+      "Codex Orchestrator 操作超时",
+      "Orchestrator timed out"
+    ],
+    [
+      "Codex Orchestrator 未返回操作结果",
+      "No result returned"
+    ],
+    [
+      "Codex Orchestrator 返回内容过大",
+      "Response too large"
+    ],
+    [
+      "Codex Orchestrator 返回的 JSON 无效",
+      "Invalid JSON response"
+    ],
+    [
+      "请求体必须是 JSON 对象",
+      "Expected a JSON object"
+    ],
+    [
+      "dry_run 与 confirm 必须为布尔值",
+      "dry_run and confirm must be booleans"
+    ],
+    [
+      "执行操作需要 confirm: true",
+      "Set confirm to true to continue"
+    ],
+    [
+      "返工批注不能为空",
+      "Enter revision feedback"
+    ],
+    [
+      "该任务缺少 session_id",
+      "Missing session ID"
+    ],
+    [
+      "找不到该 Swarm",
+      "Swarm not found"
+    ],
+    [
+      "留言不能为空",
+      "Enter a message"
+    ]
+  ]);
+
   async function request(route, query, silent, options) {
     const fetchImpl = window.sidecar?.fetch ? window.sidecar.fetch.bind(window.sidecar) : fetch;
     const suffix = query ? `?${new URLSearchParams(query)}` : "";
@@ -281,7 +406,10 @@
       : undefined;
     const response = await fetchImpl(route + suffix, init);
     const data = await response.json();
-    if (data.error || response.ok === false) throw new Error(data.error || "读取失败");
+    if (data.error || response.ok === false) {
+      const message = data.error || ui("读取失败", "Read failed");
+      throw new Error(english ? apiErrors.get(message) || message : message);
+    }
     return data;
   }
 
@@ -298,8 +426,8 @@
   function renderModelControls() {
     if (!modelSelect || !effortSelect) return;
     if (!modelsInfo) {
-      modelSelect.innerHTML = '<option value="">模型列表暂不可用</option>';
-      effortSelect.innerHTML = '<option value="">跟随默认</option>';
+      modelSelect.innerHTML = ui('<option value="">模型列表暂不可用</option>', '<option value="">Models unavailable</option>');
+      effortSelect.innerHTML = ui('<option value="">跟随默认</option>', '<option value="">Default</option>');
       modelSelect.value = "";
       effortSelect.value = "";
       modelSelect.disabled = true;
@@ -311,8 +439,8 @@
     const prefs = modelsInfo.prefs || { model: "", reasoning_effort: "" };
     const defaultModelEntry = findModelEntry(defaults.model);
     const defaultModelLabel = defaults.model
-      ? `跟随默认 (${defaultModelEntry?.display_name || defaults.model})`
-      : "跟随 Codex 默认";
+      ? `${ui("跟随默认 (", "Default (")}${defaultModelEntry?.display_name || defaults.model})`
+      : ui("跟随 Codex 默认", "Codex default");
 
     const modelOptions = [`<option value="">${esc(defaultModelLabel)}</option>`];
     for (const item of models) {
@@ -332,7 +460,7 @@
     const defaultEffortHint = !prefs.model && defaults.reasoning_effort
       ? defaults.reasoning_effort
       : (activeEntry?.default_reasoning_level || defaults.reasoning_effort || "");
-    const defaultEffortLabel = defaultEffortHint ? `跟随默认 (${defaultEffortHint})` : "跟随默认";
+    const defaultEffortLabel = defaultEffortHint ? `${ui("跟随默认 (", "Default (")}${defaultEffortHint})` : ui("跟随默认", "Default");
 
     const effortOptions = [`<option value="">${esc(defaultEffortLabel)}</option>`];
     for (const level of efforts) {
@@ -355,10 +483,10 @@
       const adv = modelsInfo.quota_advisory;
       if (adv) {
         const parts = [];
-        if (adv.remaining_5h != null) parts.push(`5 小时余量 ${Math.round(adv.remaining_5h)}%`);
-        if (adv.remaining_week != null) parts.push(`周余量 ${Math.round(adv.remaining_week)}%`);
-        const autoNote = prefs.auto_downgrade ? "已开启低额自动降级（后续任务自动降至 medium）" : "建议勾选右上角「低额降级」或切换轻量模型";
-        quotaBanner.textContent = `Codex 额度偏低（${parts.join(" · ") || "触发预警"}）：${autoNote}。`;
+        if (adv.remaining_5h != null) parts.push(`${ui("5 小时余量", "5h remaining")} ${Math.round(adv.remaining_5h)}%`);
+        if (adv.remaining_week != null) parts.push(`${ui("周余量", "Weekly remaining")} ${Math.round(adv.remaining_week)}%`);
+        const autoNote = prefs.auto_downgrade ? ui("已开启低额自动降级（后续任务自动降至 medium）", "Auto reduce to medium enabled") : ui("建议勾选右上角「低额降级」或切换轻量模型", "Enable Auto reduce or choose a lighter model");
+        quotaBanner.textContent = `${ui("Codex 额度偏低（", "Low Codex quota (")}${parts.join(" · ") || ui("触发预警", "warning")}）：${autoNote}。`;
         quotaBanner.hidden = false;
       } else {
         quotaBanner.textContent = "";
@@ -366,8 +494,8 @@
       }
     }
     modelSelect.title = hasChoices
-      ? "派发新任务时默认使用的 Codex 模型（仅作用于编排器，不改 config.toml）"
-      : "未发现本地模型缓存（~/.codex/models_cache.json），沿用 Codex 默认";
+      ? ui("派发新任务时默认使用的 Codex 模型（仅作用于编排器，不改 config.toml）", "Default model for new tasks only. Leaves config.toml unchanged.")
+      : ui("未发现本地模型缓存（~/.codex/models_cache.json），沿用 Codex 默认", "No local model cache. Using Codex defaults.");
   }
 
   async function loadModels(silent = false) {
@@ -398,18 +526,18 @@
         modelsInfo = data;
         const prefs = data.prefs || {};
         const eff = data.effective || {};
-        const modelDisplay = findModelEntry(eff.model)?.display_name || eff.model || "Codex 默认";
+        const modelDisplay = findModelEntry(eff.model)?.display_name || eff.model || ui("Codex 默认", "Codex default");
         const tag = formatModelTag(modelDisplay, eff.reasoning_effort);
         if (Object.hasOwn(patch, "auto_downgrade")) {
-          setNotice(prefs.auto_downgrade ? "已开启低额度自动降级推理强度。" : "已关闭低额度自动降级。", 3000);
+          setNotice(prefs.auto_downgrade ? ui("已开启低额度自动降级推理强度。", "Auto reduce enabled.") : ui("已关闭低额度自动降级。", "Auto reduce disabled."), 3000);
         } else if (!prefs.model && !prefs.reasoning_effort) {
-          setNotice(`已恢复跟随 Codex 默认配置${tag ? `（${tag}）` : ""}。`, 3000);
+          setNotice(`${ui("已恢复跟随 Codex 默认配置", "Restored Codex defaults")}${tag ? `（${tag}）` : ""}。`, 3000);
         } else {
-          setNotice(`默认派单模型已设为 ${tag || modelDisplay}（后续新任务生效）。`, 3000);
+          setNotice(`${ui("默认派单模型已设为", "Default model set to")} ${tag || modelDisplay}${ui("（后续新任务生效）。", "(new tasks only).")}`, 3000);
         }
       }
     } catch (error) {
-      setNotice(`保存模型偏好失败：${error.message}`);
+      setNotice(`${ui("保存模型偏好失败：", "Could not save preferences:")}${error.message}`);
     } finally {
       prefsSaving = false;
       renderModelControls();
@@ -422,8 +550,8 @@
       const html = swarms.map((sw) => `
         <button class="job" type="button" data-swarm="${esc(sw.swarm_id)}"${sw.swarm_id === selectedSwarm ? ' aria-current="true"' : ""}>
           <span class="job-heading"><strong>${esc(sw.goal || sw.swarm_id)}</strong>${badge(sw.running_workers > 0 ? "running" : "completed")}</span>
-          <span class="job-meta">${esc(String(sw.worker_count))} 位 Worker${sw.running_workers > 0 ? ` · ${sw.running_workers} 运行中` : ""} · ${esc(time(sw.created_at))}</span>
-        </button>`).join("") || '<p class="empty">暂无 Swarm 团队记录。让 Gemini 用 codex_swarm_create 派发多 Worker 协作后会显示在这里。</p>';
+          <span class="job-meta">${esc(String(sw.worker_count))} ${ui("位 Worker", "workers")}${sw.running_workers > 0 ? ` · ${sw.running_workers} ${ui("运行中", "running")}` : ""} · ${esc(time(sw.created_at))}</span>
+        </button>`).join("") || `<p class="empty">${ui("暂无 Swarm 团队记录。让 Gemini 用 codex_swarm_create 派发多 Worker 协作后会显示在这里。", "No teams yet. Ask Gemini to start a team with codex_swarm_create.")}</p>`;
       replaceList(html);
       return;
     }
@@ -431,7 +559,7 @@
       <button class="job" type="button" data-job="${esc(job.job_id)}"${job.job_id === selected ? ' aria-current="true"' : ""}>
         <span class="job-heading"><strong>${esc(job.title)}</strong>${badge(job.status)}</span>
         <span class="job-meta">${esc([job.source, job.cwd_name || job.mode, job.model, time(job.started_at)].filter(Boolean).join(" · "))}</span>
-      </button>`).join("") || '<p class="empty">没有符合条件的任务。</p>';
+      </button>`).join("") || `<p class="empty">${ui("没有符合条件的任务。", "No matching jobs.")}</p>`;
     replaceList(html);
   }
 
@@ -449,9 +577,9 @@
     const clipped = lines.length > 8 || prompt.length > 700;
     const preview = lines.slice(0, 8).join("\n").slice(0, 700);
     return `<article class="bubble gemini">
-      <header><h3>Gemini 任务书</h3><button type="button" data-action="copy">复制</button></header>
+      <header><h3>${ui("Gemini 任务书", "Gemini brief")}</h3><button type="button" data-action="copy">${ui("复制", "Copy")}</button></header>
       ${clipped ? `<div class="prompt-preview">${pre(preview + "…")}</div>` : ""}
-      ${clipped ? disclosure("prompt", "展开完整任务书", pre(prompt)) : pre(prompt || "暂无任务书。")}
+      ${clipped ? disclosure("prompt", ui("展开完整任务书", "Expand brief"), pre(prompt)) : pre(prompt || ui("暂无任务书。", "No brief."))}
     </article>`;
   }
 
@@ -461,7 +589,7 @@
       case "command_execution": return pre(event.command) +
         (event.aggregated_output || event.output ? pre(event.aggregated_output || event.output) : "");
       case "file_change": return pre(Array.isArray(event.changes)
-        ? event.changes.map((change) => `${change?.kind || "修改"}  ${change?.path || ""}`).join("\n")
+        ? event.changes.map((change) => `${change?.kind || ui("修改", "Edit")}  ${change?.path || ""}`).join("\n")
         : event.path || event);
       case "mcp_tool_call": return pre(event.error ?? event.result ?? event.arguments ?? event);
       case "web_search": return pre(event.query || event.action || event);
@@ -482,7 +610,7 @@
     const label = labels.get(event.type) ?? event.type;
     const tool = event.type === "mcp_tool_call" ? [event.server, event.tool].filter(Boolean).join(" / ") : "";
     const exit = event.type === "command_execution"
-      ? (event.exit_code == null ? event.status || "" : `退出码 ${event.exit_code}`) : "";
+      ? (event.exit_code == null ? event.status || "" : `${ui("退出码", "Exit code")} ${event.exit_code}`) : "";
     const caption = event.type === "command_execution" ? event.command
       : event.type === "error" ? event.message || event.error?.message : "";
     const headline = String(caption || "").slice(0, 110);
@@ -492,7 +620,7 @@
   }
 
   function renderDiffLines(diffText) {
-    if (!diffText || !diffText.trim()) return '<p class="muted">当前任务无代码文本差异。</p>';
+    if (!diffText || !diffText.trim()) return ui('<p class="muted">当前任务无代码文本差异。</p>', '<p class="muted">No text changes.</p>');
     const rows = diffText.split(/\r?\n/).map((line) => {
       let cls = "diff-ctx";
       if (line.startsWith("diff --git") || line.startsWith("+++") || line.startsWith("---")) cls = "diff-file";
@@ -504,38 +632,94 @@
     return `<div class="diff-viewer">${rows}</div>`;
   }
 
+  // Only allow counts, fixed labels and validated states into the shareable draft.
+  function shareReport(data) {
+    const { report } = resolveReport(data);
+    if (!report) return ui("暂无结构化报告。", "No structured report available.");
+    const counts = new Map();
+    for (const file of report.changed_files) {
+      const suffix = file.split(".").pop().toLowerCase();
+      const group = /^(js|jsx|ts|tsx|mjs|css|html|py|md|rs|go|java|c|cpp|h|json|yaml|yml)$/.test(suffix)
+        ? suffix : ui("其他", "other");
+      counts.set(group, (counts.get(group) || 0) + 1);
+    }
+    const scope = [...counts].map(([type, n]) => type + " × " + n).join(", ");
+    return [
+      ui("# Codex 验收报告", "# Codex acceptance report"), "",
+      ui("- 报告状态：", "- Report status: ") + statusLabels.get(report.status),
+      ui("- 改动文件：", "- Files changed: ") + report.changed_files.length + (scope ? " · " + scope : ""),
+      ui("- 执行命令数：", "- Commands run: ") + report.commands_run.length,
+      ui("- 测试（自报）：", "- Tests (reported): ") + (report.test_passed
+        ? ui("通过", "Passed") : ui("未通过或未运行", "Failed or not run")),
+      ui("- 阻塞项：", "- Blockers: ") + report.blockers.length,
+      ui("- 待确认：", "- Open questions: ") + report.questions_for_user.length,
+      "", ui("## 改动说明", "## Changes"), ui("待补充", "Add a short summary"),
+      "", ui("## 风险与未验证项", "## Risks and unverified behavior"),
+      ui("请在分享前补充", "Describe before sharing")
+    ].join("\n");
+  }
+
+  function previewReport(data) {
+    const dialog = document.createElement("dialog");
+    dialog.className = "share-dialog";
+    dialog.innerHTML = `<form method="dialog"><strong>${ui("验收报告预览", "Preview report")}</strong>
+      <p>${ui("默认仅含统计。分享前检查补充内容。", "Counts only by default. Check your edits before sharing.")}</p>
+      <textarea class="rework-input" rows="16" aria-label="Markdown"></textarea>
+      <div class="workbench-box-actions">
+        <button type="button" class="btn-primary">${ui("复制 Markdown", "Copy Markdown")}</button>
+        <button type="button" data-save>${ui("下载 .md", "Save .md")}</button>
+        <button>${ui("关闭", "Close")}</button>
+      </div></form>`;
+    const field = dialog.querySelector("textarea");
+    field.value = shareReport(data);
+    dialog.querySelector(".btn-primary").onclick = async () => {
+      if (await copyText(field.value, ui("报告已复制", "Report copied"))) dialog.close();
+      else field.select();
+    };
+    dialog.querySelector("[data-save]").onclick = () => {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([field.value], {type: "text/markdown;charset=utf-8"}));
+      a.download = "acceptance.md";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    };
+    dialog.onclose = () => dialog.remove();
+    document.body.append(dialog);
+    dialog.showModal();
+  }
+
   function workbenchPanel(data) {
     const jobId = data.summary.job_id;
     const diff = diffCache.get(jobId);
     const hasSession = Boolean(data.summary.session_id);
     const checks = diff?.l1_checks;
     const checkItems = checks ? [
-      ["退出码 0", checks.exit_ok],
-      ["报告结构合法", checks.report_valid],
-      ["验收测试通过", checks.test_passed],
-      ["已执行验证命令", checks.has_commands],
+      [ui("退出码 0", "Exit code 0"), checks.exit_ok],
+      [ui("报告结构合法", "Valid report"), checks.report_valid],
+      [ui("验收测试通过", "Tests passed"), checks.test_passed],
+      [ui("已执行验证命令", "Verification commands run"), checks.has_commands],
     ].map(([lbl, ok]) => `<span class="l1-pill" data-ok="${ok ? "1" : "0"}">${ok ? "✓" : "·"} ${esc(lbl)}</span>`).join("") : "";
 
     const preview = rollbackPreview && rollbackPreview.job_id === jobId ? rollbackPreview : null;
     const rollbackBox = preview ? `
       <div class="workbench-box${preview.can_rollback ? "" : " is-warn"}">
-        <div class="workbench-box-title">${preview.can_rollback ? "安全回滚预检通过（执行前将自动备份当前未提交补丁）" : "严格安全模式已拦截回滚"}</div>
+        <div class="workbench-box-title">${preview.can_rollback ? ui("安全回滚预检通过（执行前将自动备份当前未提交补丁）", "Preflight passed. Pending changes will be backed up before rollback.") : ui("严格安全模式已拦截回滚", "Rollback blocked")}</div>
         <p class="muted">${esc(preview.message || "")}</p>
         ${Array.isArray(preview.conflicts) && preview.conflicts.length
           ? `<ul class="conflict-list">${preview.conflicts.map((c) => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}
         <div class="workbench-box-actions">
-          ${preview.can_rollback ? `<button type="button" class="btn-danger" data-action="rollback-confirm">确认安全回滚</button>` : ""}
-          <button type="button" data-action="rollback-cancel">关闭</button>
+          ${preview.can_rollback ? `<button type="button" class="btn-danger" data-action="rollback-confirm">${ui("确认安全回滚", "Confirm rollback")}</button>` : ""}
+          <button type="button" data-action="rollback-cancel">${ui("关闭", "Close")}</button>
         </div>
       </div>` : "";
 
     const reworkBox = reworkOpen ? `
       <div class="workbench-box">
-        <div class="workbench-box-title">批注打回返工（续跑同一 Codex 会话）</div>
-        <textarea id="rework-note" class="rework-input" rows="3" placeholder="写明需要修改的具体位置、问题和重验要求…"></textarea>
+        <div class="workbench-box-title">${ui("批注打回返工（续跑同一 Codex 会话）", "Request revisions in this session")}</div>
+        <textarea id="rework-note" class="rework-input" rows="3" placeholder=ui("写明需要修改的具体位置、问题和重验要求…", "Describe the issue, location and verification steps…")></textarea>
         <div class="workbench-box-actions">
-          <button type="button" class="btn-primary" data-action="rework-submit">发送返工指令</button>
-          <button type="button" data-action="rework-cancel">取消</button>
+          <button type="button" class="btn-primary" data-action="rework-submit">${ui("发送返工指令", "Submit revision")}</button>
+          <button type="button" data-action="rework-cancel">${ui("取消", "Cancel")}</button>
         </div>
       </div>` : "";
 
@@ -544,16 +728,17 @@
         ${checkItems ? `<div class="l1-checks">${checkItems}</div>` : ""}
         ${diff.diff_stat ? `<pre class="diff-stat">${esc(diff.diff_stat)}</pre>` : ""}
         ${renderDiffLines(diff.diff_text)}
-        ${diff.truncated ? '<p class="muted">Diff 超过 200 KB 已截断显示。</p>' : ""}
+        ${diff.truncated ? ui('<p class="muted">Diff 超过 200 KB 已截断显示。</p>', '<p class="muted">Diff truncated at 200 KB.</p>') : ""}
       </div>` : "";
 
     return `
       <div class="workbench">
         <div class="workbench-actions">
-          <button type="button" data-action="toggle-diff">${diff ? "刷新 Diff" : "查看 Diff 与验收"}</button>
-          <button type="button" data-action="copy-pr">复制 PR 描述</button>
-          ${hasSession ? `<button type="button" data-action="toggle-rework">批注打回返工</button>` : ""}
-          <button type="button" data-action="rollback-preview">一键安全回滚</button>
+          <button type="button" data-action="toggle-diff">${diff ? ui("刷新 Diff", "Refresh diff") : ui("查看 Diff 与验收", "Inspect diff")}</button>
+          <button type="button" data-action="report">${ui("分享验收报告", "Share report")}</button>
+          <button type="button" data-action="copy-pr">${ui("复制 PR 描述", "Copy PR description")}</button>
+          ${hasSession ? `<button type="button" data-action="toggle-rework">${ui("批注打回返工", "Request revision")}</button>` : ""}
+          <button type="button" data-action="rollback-preview">${ui("一键安全回滚", "Check rollback")}</button>
         </div>
         ${rollbackBox}
         ${reworkBox}
@@ -563,22 +748,22 @@
 
   function reportBubble(data, report) {
     const raw = data.report_raw || (report && JSON.stringify(report, null, 2));
-    const rawDisclosure = raw ? disclosure("report-raw", "查看原始 JSON", pre(raw)) : "";
+    const rawDisclosure = raw ? disclosure("report-raw", ui("查看原始 JSON", "Raw JSON"), pre(raw)) : "";
     if (!report) {
       const activity = [
-        ["progress", "进度记录", data.progress_md],
-        ["stderr", "错误日志末尾", data.stderr_tail],
+        ["progress", ui("进度记录", "Progress"), data.progress_md],
+        ["stderr", ui("错误日志末尾", "Error log tail"), data.stderr_tail],
       ].filter(([, , value]) => value).map(([key, label, value]) => disclosure(key, label, pre(value)));
-      return `<article class="bubble codex report"><header><h3>Codex 最终交付</h3></header>
-        <p class="muted">${data.report_raw ? "结构化报告暂不可读。" : "暂无最终报告。"}</p>
+      return `<article class="bubble codex report"><header><h3>${ui("Codex 最终交付", "Codex delivery")}</h3></header>
+        <p class="muted">${data.report_raw ? ui("结构化报告暂不可读。", "Cannot read structured report.") : ui("暂无最终报告。", "No final report yet.")}</p>
         ${workbenchPanel(data)}
         ${activity.join("")}${rawDisclosure}</article>`;
     }
-    const testResult = report.test_passed ? "已通过" : "未通过或未运行";
+    const testResult = report.test_passed ? ui("已通过", "Passed") : ui("未通过或未运行", "Failed or not run");
     return `<article class="bubble codex report">
-      <header><h3>Codex 最终交付</h3>${badge(report.status)}</header>
+      <header><h3>${ui("Codex 最终交付", "Codex delivery")}</h3>${badge(report.status)}</header>
       ${markdown(report.summary)}
-      <p class="test-result">验收测试 · ${testResult}</p>
+      <p class="test-result">${ui("验收测试 ·", "Tests ·")} ${testResult}</p>
       <dl>${reportFields.map(([key, label]) => {
         const items = report[key];
         return `<div><dt>${label}</dt><dd>${items.length
@@ -591,7 +776,7 @@
 
   function renderSwarmDetail() {
     if (!currentSwarm) {
-      detail.innerHTML = '<p class="empty">选择左侧 Swarm 团队查看多 Worker 协作泳道与实时共享留言板。</p>';
+      detail.innerHTML = ui('<p class="empty">选择左侧 Swarm 团队查看多 Worker 协作泳道与实时共享留言板。</p>', '<p class="empty">Select a team to view its workers and message board.</p>');
       return;
     }
     const sw = currentSwarm;
@@ -603,15 +788,15 @@
 
     const mergeBox = mp ? `
       <div class="workbench-box${canMergeAll ? "" : " is-warn"}">
-        <div class="workbench-box-title">${canMergeAll ? "Swarm 累计冲突预检通过" : "检测到分支冲突或无法合并"}</div>
+        <div class="workbench-box-title">${canMergeAll ? ui("Swarm 累计冲突预检通过", "Merge preflight passed") : ui("检测到分支冲突或无法合并", "Conflict or merge unavailable")}</div>
         ${mp.message ? `<p class="muted">${esc(mp.message)}</p>` : ""}
         ${Array.isArray(mp.branches) ? `<ul class="merge-list">${mp.branches.map((b) => `
-          <li><strong>${esc(b.worker || b.branch)}</strong>（<code>${esc(b.branch || "")}</code>）· ${b.can_merge === false ? "冲突" : b.has_commits === false ? "无新提交" : "可安全合并"}
+          <li><strong>${esc(b.worker || b.branch)}</strong>（<code>${esc(b.branch || "")}</code>）· ${b.can_merge === false ? ui("冲突", "Conflict") : b.has_commits === false ? ui("无新提交", "No commits") : ui("可安全合并", "Ready to merge")}
             ${Array.isArray(b.conflicts) && b.conflicts.length ? ` — ${esc(b.conflicts.join(", "))}` : ""}</li>`).join("")}</ul>` : ""}
         <div class="workbench-box-actions">
-          ${canMergeAll && !swarmMergeConfirm ? `<button type="button" class="btn-primary" data-action="swarm-merge-arm">合并到主分支</button>` : ""}
-          ${canMergeAll && swarmMergeConfirm ? `<button type="button" class="btn-danger" data-action="swarm-merge-confirm">二次确认：执行安全合并</button>` : ""}
-          <button type="button" data-action="swarm-merge-close">关闭</button>
+          ${canMergeAll && !swarmMergeConfirm ? `<button type="button" class="btn-primary" data-action="swarm-merge-arm">${ui("合并到主分支", "Merge into main")}</button>` : ""}
+          ${canMergeAll && swarmMergeConfirm ? `<button type="button" class="btn-danger" data-action="swarm-merge-confirm">${ui("二次确认：执行安全合并", "Confirm merge")}</button>` : ""}
+          <button type="button" data-action="swarm-merge-close">${ui("关闭", "Close")}</button>
         </div>
       </div>` : "";
 
@@ -625,13 +810,13 @@
             ${badge(w.status)}
           </header>
           <div class="lane-meta">
-            ${w.branch ? `<span>分支 <code>${esc(w.branch)}</code></span>` : "<span>只读模式</span>"}
-            ${mTag ? `<span>模型 ${esc(mTag)}</span>` : ""}
-            ${w.duration_seconds != null ? `<span>耗时 ${esc(duration(w.duration_seconds))}</span>` : ""}
+            ${w.branch ? `<span>${ui("分支", "Branch")} <code>${esc(w.branch)}</code></span>` : `<span>${ui("只读模式", "Read only")}</span>`}
+            ${mTag ? `<span>${ui("模型", "Model")} ${esc(mTag)}</span>` : ""}
+            ${w.duration_seconds != null ? `<span>${ui("耗时", "Duration")} ${esc(duration(w.duration_seconds))}</span>` : ""}
             ${tok > 0 ? `<span>Token ${esc(number.format(tok))}</span>` : ""}
           </div>
           ${w.diff_stat ? `<pre class="diff-stat">${esc(w.diff_stat)}</pre>` : ""}
-          ${w.job_id ? `<button type="button" class="lane-open" data-open-job="${esc(w.job_id)}">查看该 Worker 对话</button>` : ""}
+          ${w.job_id ? `<button type="button" class="lane-open" data-open-job="${esc(w.job_id)}">${ui("查看该 Worker 对话", "View worker history")}</button>` : ""}
         </article>`;
     }).join("");
 
@@ -640,13 +825,13 @@
         <div class="board-msg-head">
           <span class="board-seq">#${esc(String(m.seq ?? ""))}</span>
           <strong>${esc(m.from || "coordinator")}</strong> → <span class="board-to">@${esc(m.to || "all")}</span>
-          <span class="badge">${esc(boardKindLabels.get(m.kind) ?? m.kind ?? "消息")}</span>
+          <span class="badge">${esc(boardKindLabels.get(m.kind) ?? m.kind ?? ui("消息", "Message"))}</span>
           <span class="muted">${esc(time(m.timestamp))}</span>
         </div>
         ${markdown(m.text || "")}
-      </div>`).join("") || '<p class="empty">共享留言板暂无消息。</p>';
+      </div>`).join("") || `<p class="empty">${ui("共享留言板暂无消息。", "No messages yet.")}</p>`;
 
-    const targetOptions = ['<option value="all">@all（全体成员）</option>']
+    const targetOptions = [ui('<option value="all">@all（全体成员）</option>', '<option value="all">@all (everyone)</option>')]
       .concat(workers.map((w) => `<option value="${esc(w.name)}">@${esc(w.name)}</option>`)).join("");
 
     detail.innerHTML = `
@@ -654,33 +839,33 @@
         <div class="session-title"><h2>${esc(sw.goal || sw.swarm_id)}</h2>${badge(workers.some((w) => w.status === "running") ? "running" : "completed")}</div>
         <div class="meta">
           <span>Swarm · ${esc(sw.swarm_id)}</span>
-          <span>${esc(String(workers.length))} 位 Worker</span>
+          <span>${esc(String(workers.length))} ${ui("位 Worker", "workers")}</span>
           <span>${esc(time(sw.created_at))}</span>
         </div>
         <div class="cwd">${esc(sw.cwd || "")}</div>
         <div class="workbench-actions" style="margin-top:.65rem">
-          <button type="button" data-action="swarm-preflight">分支冲突预检与合并</button>
+          <button type="button" data-action="swarm-preflight">${ui("分支冲突预检与合并", "Check and merge branches")}</button>
         </div>
         ${mergeBox}
       </header>
       <div class="conversation">
         <section>
-          <h3 class="section-heading">Worker 并行泳道</h3>
+          <h3 class="section-heading">${ui("Worker 并行泳道", "Parallel workers")}</h3>
           <div class="swarm-lanes">${lanes}</div>
         </section>
         <section class="swarm-board-section">
-          <h3 class="section-heading">团队共享留言板（Codex 实时互通）</h3>
+          <h3 class="section-heading">${ui("团队共享留言板（Codex 实时互通）", "Team board")}</h3>
           <div class="swarm-board">${boardHtml}</div>
           <div class="board-composer">
-            <select id="board-to" aria-label="接收成员">${targetOptions}</select>
-            <select id="board-kind" aria-label="消息类型">
-              <option value="update">进展</option>
-              <option value="contract">契约</option>
-              <option value="handoff">交接</option>
-              <option value="question">提问</option>
+            <select id="board-to" aria-label=ui("接收成员", "Recipient")>${targetOptions}</select>
+            <select id="board-kind" aria-label=ui("消息类型", "Message type")>
+              <option value="update">${ui("进展", "Update")}</option>
+              <option value="contract">${ui("契约", "Contract")}</option>
+              <option value="handoff">${ui("交接", "Handoff")}</option>
+              <option value="question">${ui("提问", "Question")}</option>
             </select>
-            <input id="board-text" type="text" placeholder="向 Swarm 留言板发送协调指令或接口约定…">
-            <button type="button" class="btn-primary" data-action="swarm-post">发送</button>
+            <input id="board-text" type="text" placeholder=ui("向 Swarm 留言板发送协调指令或接口约定…", "Post a coordination note or interface agreement…")>
+            <button type="button" class="btn-primary" data-action="swarm-post">${ui("发送", "Send")}</button>
           </div>
         </section>
       </div>`;
@@ -692,7 +877,7 @@
       return;
     }
     if (!current) {
-      detail.innerHTML = '<p class="empty">选择任务查看对话。</p>';
+      detail.innerHTML = ui('<p class="empty">选择任务查看对话。</p>', '<p class="empty">Select a job to view the conversation.</p>');
       return;
     }
     const open = new Map(keepState ? [...detail.querySelectorAll("details")].map((node) =>
@@ -705,29 +890,29 @@
     const timeline = events.map((event, index) => index !== hiddenIndex &&
       (showTools || event.type === "agent_message" || event.type === "error") ? eventRow(event, index) : "").join("");
     const emptyTimeline = hiddenIndex >= 0
-      ? `最终回复已合并到下方的「Codex 最终交付」卡片。${showTools ? "" : "勾选右上角可查看工具与命令记录。"}`
-      : "暂无对话。启用工具与命令可查看执行记录。";
+      ? `${ui("最终回复已合并到下方的「Codex 最终交付」卡片。", "See the final response in Codex delivery below. ")}${showTools ? "" : ui("勾选右上角可查看工具与命令记录。", "Enable tools to see the command log.")}`
+      : ui("暂无对话。启用工具与命令可查看执行记录。", "No messages. Enable tools to see the command log.");
     const token = summary.token_usage;
     const modelTag = formatModelTag(summary.model, summary.reasoning_effort);
     const roundBar = summary.session_id ? `
-      <nav class="rounds" aria-label="会话轮次">
+      <nav class="rounds" aria-label=ui("会话轮次", "Turns")>
         ${rounds.map((round, i) => `<button type="button" data-round="${esc(round.job_id)}"
-          aria-pressed="${round.job_id === summary.job_id}" title="${esc(round.title)}">第 ${i + 1} 轮 · ${esc(round.mode)}</button>`).join("")}
+          aria-pressed="${round.job_id === summary.job_id}" title="${esc(round.title)}">${ui("第", "Turn")} ${i + 1} ${ui("轮 ·", "·")} ${esc(round.mode)}</button>`).join("")}
       </nav>` : "";
     detail.innerHTML = `
       <header class="session">
         <div class="session-title"><h2>${esc(summary.title)}</h2>${badge(summary.status)}</div>
-        <div class="meta"><span>${esc(summary.source)} · ${esc(summary.mode)}</span>${modelTag ? `<span class="meta-model">模型 ${esc(modelTag)}</span>` : ""}<span>${esc(time(summary.started_at))}</span>
-          <span>耗时 ${esc(duration(summary.duration_seconds))}</span>
-          <span>Token 输入 ${esc(number.format(token.input_tokens))} / 输出 ${esc(number.format(token.output_tokens))}</span></div>
-        <div class="cwd" title="${esc(summary.session_id)}">${esc(summary.cwd || "工作目录未知")}</div>
+        <div class="meta"><span>${esc(english ? new Map([["全局", "Global"], ["工作区", "Workspace"], ["自定义", "Custom"]]).get(summary.source) || summary.source : summary.source)} · ${esc(summary.mode)}</span>${modelTag ? `<span class="meta-model">${ui("模型", "Model")} ${esc(modelTag)}</span>` : ""}<span>${esc(time(summary.started_at))}</span>
+          <span>${ui("耗时", "Duration")} ${esc(duration(summary.duration_seconds))}</span>
+          <span>${ui("Token 输入", "Tokens in")} ${esc(number.format(token.input_tokens))} ${ui("/ 输出", "/ out")} ${esc(number.format(token.output_tokens))}</span></div>
+        <div class="cwd" title="${esc(summary.session_id)}">${esc(summary.cwd || ui("工作目录未知", "Unknown directory"))}</div>
         ${roundBar}
       </header>
       <div class="conversation">
         ${promptBubble(prompt)}
         <div class="timeline-head">
-          <h3>执行时间线</h3>
-          <label><input type="checkbox" id="tools" ${showTools ? "checked" : ""}> ${showTools ? "显示全部 · 切换为只看对话" : "展开全部工具与命令"}</label>
+          <h3>${ui("执行时间线", "Timeline")}</h3>
+          <label><input type="checkbox" id="tools" ${showTools ? "checked" : ""}> ${showTools ? ui("显示全部 · 切换为只看对话", "Show conversation only") : ui("展开全部工具与命令", "Show tools and commands")}</label>
         </div>
         <div class="timeline">
           ${timeline || `<p class="empty">${emptyTimeline}</p>`}
@@ -800,7 +985,7 @@
       }
     } catch (error) {
       if (version === listVersion && !silent) {
-        if (!jobs.length) replaceList('<p class="empty">任务列表读取失败。</p>');
+        if (!jobs.length) replaceList(ui('<p class="empty">任务列表读取失败。</p>', '<p class="empty">Failed to load jobs.</p>'));
         setNotice(error.message);
       }
     } finally {
@@ -862,7 +1047,7 @@
     reworkOpen = false;
     if (current?.summary.job_id !== id) {
       current = null;
-      detail.innerHTML = '<p class="empty">正在读取对话…</p>';
+      detail.innerHTML = ui('<p class="empty">正在读取对话…</p>', '<p class="empty">Loading conversation…</p>');
     }
     if (viewMode !== "jobs") setViewMode("jobs");
     else renderList();
@@ -889,11 +1074,12 @@
         field.remove();
       }
       if (!copied) {
-        setNotice("复制失败，请手动选中复制。");
+        setNotice(ui("复制失败，请手动选中复制。", "Copy failed. Select the text manually."));
         return;
       }
     }
     setNotice(okMessage, 3000);
+    return true;
   }
 
   list.addEventListener("click", (event) => {
@@ -925,8 +1111,9 @@
     if (!actionBtn) return;
     const action = actionBtn.dataset.action;
 
+    if (action === "report" && current) return previewReport(current);
     if (action === "copy" && current) {
-      await copyText(current.prompt, "任务书已复制。");
+      await copyText(current.prompt, ui("任务书已复制。", "Brief copied."));
       return;
     }
     if (action === "toggle-diff" && current) {
@@ -936,16 +1123,16 @@
         diffCache.set(jobId, diff);
         renderDetail(true);
       } catch (error) {
-        setNotice(`读取 Diff 失败：${error.message}`);
+        setNotice(`${ui("读取 Diff 失败：", "Failed to load diff:")}${error.message}`);
       }
       return;
     }
     if (action === "copy-pr" && current) {
       try {
-        const res = await request("/api/pr-summary", { id: current.summary.job_id });
-        await copyText(res.markdown || "", "PR 描述已复制到剪贴板。");
+        const res = await request("/api/pr-summary", { id: current.summary.job_id, lang: ui("zh", "en") });
+        await copyText(res.markdown || "", ui("PR 描述已复制到剪贴板。", "PR description copied."));
       } catch (error) {
-        setNotice(`生成 PR 描述失败：${error.message}`);
+        setNotice(`${ui("生成 PR 描述失败：", "Failed to create PR description:")}${error.message}`);
       }
       return;
     }
@@ -980,7 +1167,7 @@
         });
         rollbackPreview = null;
         diffCache.delete(jobId);
-        setNotice(res.message || "已安全回滚本次任务改动（已自动保存回滚前补丁备份）。", 4500);
+        setNotice(res.message || ui("已安全回滚本次任务改动（已自动保存回滚前补丁备份）。", "Rolled back. A backup patch was saved."), 4500);
         renderDetail(true);
       } catch (error) {
         rollbackPreview = { job_id: jobId, can_rollback: false, message: error.message };
@@ -1001,7 +1188,7 @@
     if (action === "rework-submit" && current) {
       const note = byId("rework-note")?.value?.trim() || "";
       if (!note) {
-        setNotice("请先填写返工批注。");
+        setNotice(ui("请先填写返工批注。", "Enter a revision request."));
         return;
       }
       try {
@@ -1011,11 +1198,11 @@
           body: JSON.stringify({ job_id: current.summary.job_id, note }),
         });
         reworkOpen = false;
-        setNotice(`已派发返工任务（${res.job_id || "新轮次"}）。`, 4000);
+        setNotice(`${ui("已派发返工任务（", "Revision started (")}${res.job_id || ui("新轮次", "new turn")}）。`, 4000);
         await loadList();
         if (res.job_id) selectJob(res.job_id);
       } catch (error) {
-        setNotice(`派发返工失败：${error.message}`);
+        setNotice(`${ui("派发返工失败：", "Revision failed:")}${error.message}`);
       }
       return;
     }
@@ -1057,7 +1244,7 @@
         });
         swarmMergePreview = null;
         swarmMergeConfirm = false;
-        setNotice(res.message || "Swarm 分支已安全合并到主分支。", 4500);
+        setNotice(res.message || ui("Swarm 分支已安全合并到主分支。", "Swarm branches merged."), 4500);
         await loadSwarmDetail(sid);
       } catch (error) {
         swarmMergePreview = { swarm_id: sid, can_merge: false, message: error.message };
@@ -1079,10 +1266,10 @@
           body: JSON.stringify({ swarm_id: currentSwarm.swarm_id, text, to, kind }),
         });
         if (inputEl) inputEl.value = "";
-        setNotice("留言已发送到团队共享留言板。", 2500);
+        setNotice(ui("留言已发送到团队共享留言板。", "Message sent."), 2500);
         await loadSwarmDetail(currentSwarm.swarm_id);
       } catch (error) {
-        setNotice(`发送留言失败：${error.message}`);
+        setNotice(`${ui("发送留言失败：", "Send failed:")}${error.message}`);
       }
     }
   });

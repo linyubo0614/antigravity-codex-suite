@@ -52,6 +52,24 @@ class TestWorkspaceTools(unittest.TestCase):
         self.assertFalse(error, result)
         return result
 
+    def test_review_diff_scope_and_fingerprint(self) -> None:
+        client = self.client()
+        root = str(self.cwd)
+        (self.cwd / "notes.txt").write_bytes(b"private")
+        self.assertFalse(self.call(client, "review_diff", cwd=root)["has_changes"])
+        self.personal.write_bytes(b"staged")
+        self.git("add", "personal.txt")
+        job = self.call(client, "review_diff", cwd=root)
+        self.assertTrue(job["has_changes"])
+        self.call(client, "wait", job_id=job["job_id"], wait_seconds=10)
+        meta = json.loads((Path(job["job_dir"]) / "meta.json").read_text(encoding="utf-8"))
+        self.assertEqual(meta["sandbox"], "read-only")
+        self.assertEqual(self.personal.read_bytes(), b"staged")
+        self.personal.write_bytes(b"edited")
+        check = self.call(client, "review_diff", cwd=root, check_only=True)
+        self.assertNotIn("job_id", check)
+        self.assertNotEqual(job["diff_sha256"], check["diff_sha256"])
+
     def test_snapshot_refuses_changed_untracked_file_then_reverses_owned_changes(self) -> None:
         client = self.client("git_changes")
         unrelated = self.cwd / "local-notes.txt"

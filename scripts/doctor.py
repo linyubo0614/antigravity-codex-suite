@@ -243,7 +243,7 @@ def check_plugins(plugins_dir: Path, fix: bool) -> dict:
 
 
 def run_doctor(
-    *, json_output: bool = False, fix: bool = False,
+    *, json_output: bool = False, fix: bool = False, summary: bool = False,
     plugins_dir: Path | None = None, codex_exe: str | None = None,
 ) -> int:
     python = (
@@ -272,7 +272,10 @@ def run_doctor(
     ]
     statuses = {check["status"] for check in checks}
     status = "fail" if "fail" in statuses else "warn" if "warn" in statuses else "ok"
-    if json_output:
+    if summary:
+        output = json.dumps({"platform": sys.platform, "python": sys.version.split()[0],
+                             "status": status, "checks": {c["name"]: c["status"] for c in checks}})
+    elif json_output:
         output = json.dumps({"status": status, "checks": checks}, ensure_ascii=False, indent=2)
     else:
         lines = []
@@ -287,10 +290,11 @@ def run_doctor(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--summary", action="store_true", help="Shareable status only, no paths or command output.")
     parser.add_argument("--json", action="store_true", help="输出 JSON。")
     parser.add_argument("--fix", action="store_true", help="将安全识别的同名副本移到 plugin-backups。")
     args = parser.parse_args(argv)
-    return run_doctor(json_output=args.json, fix=args.fix)
+    return run_doctor(json_output=args.json, fix=args.fix, summary=args.summary)
 
 
 if __name__ == "__main__":

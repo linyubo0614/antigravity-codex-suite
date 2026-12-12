@@ -24,8 +24,12 @@ fi
 if [[ $# -eq 0 ]]; then
   set -- --all
 fi
+for arg in "$@"; do
+  case "$arg" in
+    --dry-run|--preflight|--versions|--version|--doctor|--fix|--uninstall|--help|-h)
+      exec python3 "$checkout/scripts/install.py" "$@" ;;
+  esac
+done
+python3 "$checkout/scripts/install.py" --preflight "$@"
 python3 "$checkout/scripts/install.py" "$@"
-doctor_status=0
-python3 "$checkout/scripts/doctor.py" || doctor_status=$?
-printf 'Restart Antigravity to load the plugins.\n'
-exit "$doctor_status"
+printf 'Restart Antigravity to load the plugins. Run scripts/doctor.py for full diagnostics.\n'

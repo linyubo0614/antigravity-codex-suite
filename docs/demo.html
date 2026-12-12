@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Antigravity Codex Suite · Demo</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f4f3ed;color:#20362e;font:16px/1.55 system-ui,sans-serif}
+main{max-width:900px;margin:auto;padding:5vh 5vw}
+header,nav,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{justify-content:space-between;font-weight:700}
+small{letter-spacing:.12em;color:#4c7161;font-weight:bold}
+h1{font-size:clamp(26px,5vw,44px);letter-spacing:-.035em;line-height:1.15;margin:40px 0 12px}
+section{background:#fffefa;border:1px solid #d2dad4;border-radius:18px;padding:clamp(14px,4vw,32px);margin:20px 0}
+button{cursor:pointer;background:transparent;border:1px solid #b3c5ba;border-radius:9px;padding:9px 15px;font:inherit;color:inherit}
+button:hover{border-color:#205846}
+button[aria-current=true],#next{color:white;background:#205846}
+pre{font:14px/1.8 ui-monospace,monospace;background:#182c27;color:#d7e6dd;padding:18px;border-radius:12px;overflow:auto}
+del,ins{display:block;text-decoration:none}del{color:#ffbbae}ins{color:#99ebc3}
+output{display:block;margin:16px 0;font-weight:600}
+input{accent-color:#205846}
+footer{justify-content:space-between}
+</style>
+<main>
+<header>Antigravity Codex Suite <button id="lang"></button></header>
+<h1></h1><p id="intro"></p>
+<nav></nav>
+<section>
+<small></small><h2></h2>
+<pre></pre>
+<label><input type="checkbox" id="edit"> <span></span></label>
+<output aria-live="polite"></output>
+<footer><button id="reset"></button><button id="next"></button></footer>
+</section>
+<p id="note"></p>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+let zh = navigator.language.startsWith("zh"), step = 0;
+const t = (cn,en) => zh ? cn : en;
+function render(){
+  document.documentElement.lang = zh ? "zh-CN" : "en";
+  $("#lang").textContent=t("English","中文");
+  $("h1").textContent=t("修复分页，再试试回滚。","Fix pagination. Then try a rollback.");
+  $("#intro").textContent=t("离线交互样例 · 不调用模型，不读取项目。","Interactive offline sample · No model calls or project access.");
+  const labels=[t("复现","Reproduce"),t("修改","Patch"),t("审查","Review"),t("回滚预检","Rollback check")];
+  $("nav").replaceChildren(...labels.map((label,i)=>{
+    const b=document.createElement("button");
+    b.textContent=(i+1)+"  "+label;
+    b.setAttribute("aria-current",String(i===step));
+    b.onclick=()=>{step=i;render()};
+    return b;
+  }));
+  $("small").textContent=["GEMINI / BRIEF","CODEX / DIFF","GEMINI + CODEX / REVIEW","GIT / PREFLIGHT"][step];
+  $("h2").textContent=[
+    t("每页 10 条，为什么 20 条有 3 页？","20 items, 10 per page. Why three pages?"),
+    t("仅修改页数公式","Change only the page count"),
+    t("检查整除和空列表","Check exact multiples and empty lists"),
+    t("还有其他人改过这一行吗？","Has anyone edited this line since?")
+  ][step];
+  const changes=$("#edit").checked && step===3;
+  $("label").hidden=step!==3;
+  $("span").textContent=t("模拟手动修改同一行","Simulate a manual edit to the same line");
+  const before="return Math.floor(n / size) + 1;", after="return Math.ceil(n / size);";
+  const current=changes?"return Math.max(1, Math.ceil(n / size));":after;
+  const results=[0,1,20,21].map((n,i)=>{
+    const expected=[0,1,2,3][i], actual=step===0?Math.floor(n/10)+1:Math.ceil(n/10);
+    return (actual===expected?"PASS":"FAIL")+"   pages("+n+", 10) → "+actual+"   "+t("期望 ","expected ")+expected;
+  });
+  const code=$("pre");
+  code.textContent=results.join("\n");
+  if(step===1){
+    const a=document.createElement("del"), b=document.createElement("ins");
+    a.textContent="- "+before;b.textContent="+ "+after;
+    code.replaceChildren("pagination.js · pages(n, size)\n",a,b);
+  }
+  if(step===3) code.textContent="Codex    "+after+"\n"+t("当前     ","Current  ")+current;
+  $("output").textContent=[
+    t("2 项失败。任务要求保留原测试。","2 failed. Keep the tests intact."),
+    t("向上取整，整除时不会额外加一。","Ceiling division avoids an extra page on exact multiples."),
+    t("4 项通过。仍需确认 size 为 0 时的行为。","4 passed. Behavior for size = 0 still needs review."),
+    current===after?t("预检通过，样例未写入磁盘。","Ready to revert. No files written."):t("已拦截，保留手动修改。","Blocked to preserve your manual edit.")
+  ][step];
+  $("#note").textContent=t("示例在浏览器中计算测试结果，预检仅比较样例代码。真实插件使用 Git 补丁和工作区检查。","Tests run in this page. This illustration compares sample lines. The plugin checks Git patches and workspace state.");
+  $("#reset").textContent=t("重置","Reset");
+  $("#next").textContent=step===3?t("重新体验","Replay"):labels[step+1]+" →";
+}
+$("#edit").onchange=render;
+$("#lang").onclick=()=>{zh=!zh;render()};
+$("#reset").onclick=()=>{step=0;$("#edit").checked=false;render()};
+$("#next").onclick=()=>{step=(step+1)%4;if(!step)$("#edit").checked=false;render()};
+render();
+</script>
+</html>

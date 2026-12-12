@@ -957,3 +957,10 @@ body {
     padding: 6px 12px 12px;
   }
 }
+
+.draft-panel { margin:12px 0; padding:14px; background:var(--tq-card); border:1px solid var(--tq-border); border-radius:12px; }
+.draft-panel summary { cursor:pointer; font-weight:600; }
+.draft-panel p { color:var(--tq-muted-fg); margin:8px 0; }
+.draft-panel textarea { width:100%; font:inherit; background:var(--tq-bg); color:inherit; border:1px solid var(--tq-border); padding:8px; border-radius:6px; }
+.draft-actions,.topbar-right { display:flex; gap:6px; flex-wrap:wrap; }
+.draft-panel[data-ready="true"] summary { color:var(--tq-good); }
